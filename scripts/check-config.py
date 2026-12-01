@@ -17,6 +17,7 @@ assert 'macos-app:marktext' not in config['bootstrap']['packages'], 'MarkText mu
 assert config['vars']['marktext_artifact'] == 'MarkText.app'
 hooks = config['bootstrap']['hooks']
 assert '--marktext' in hooks['final'], 'Fresh restore must resolve MarkText'
+assert config['vars']['pymol_native'] and '--pymol' in hooks['final'], 'Fresh restore must resolve native PyMOL'
 assert 'shell:completions' in hooks['final']
 assert 'github:credentials' in hooks['post-tools']
 assert 'fonts:sync' in hooks['pre-dotfiles']

@@ -80,6 +80,7 @@ builtin = "tool-update"
 [vars]
 # Official release fields are resolved into local state, never committed here.
 marktext_artifact = "MarkText.app"
+pymol_native = true
 
 # Schedule host packages, desktop apps, and mise itself independently of shells.
 [bootstrap.macos.launchd.agents.mise-maintenance]
@@ -200,10 +201,11 @@ fi
 # Install tools before fonts and RunAtLoad update jobs on a fresh machine.
 pre-packages = '"$HOME/.local/bin/mise" -C "$HOME" install'
 post-tools = '"$HOME/.local/bin/mise" -C "$HOME" run github:credentials'
-# Maintenance performs these two actions after upgrading the tool binaries.
+# Maintenance performs these actions after upgrading the tool binaries.
 final = '''
 if [ "${HOST_MAINTENANCE_POST_UPGRADE:-0}" != 1 ]; then
   "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/maintenance.py" --marktext
+  "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/maintenance.py" --pymol || exit $?
   "$HOME/.local/bin/mise" -C "$HOME" run shell:completions
 fi
 '''

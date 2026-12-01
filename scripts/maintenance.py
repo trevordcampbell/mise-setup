@@ -28,10 +28,10 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import dependency_audit, audit_reviews, desktop_releases, vendor_install
+    from . import dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
     from .github_public import github_json
 else:
-    import dependency_audit, audit_reviews, desktop_releases, vendor_install
+    import dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
     from github_public import github_json
 
 HOME = Path.home()
@@ -86,7 +86,7 @@ def label(name):
         'mise': 'Mise', 'tools': 'Global tools', 'rustup': 'Rustup',
         'shell-repositories': 'Configuration and shell repositories',
         'shell-completions': 'Shell completions', 'variable-fonts': 'Variable fonts and dotfiles',
-        'marktext': 'MarkText', 'brew': 'Native packages', 'setup': 'Declared setup',
+        'marktext': 'MarkText', 'pymol': 'PyMOL', 'brew': 'Native packages', 'setup': 'Declared setup',
         'visual-studio-code': 'Visual Studio Code', 'google-chrome': 'Google Chrome',
         'github': 'GitHub Desktop', 'iterm2': 'iTerm2', '7zip': '7-Zip', 'orbstack': 'OrbStack',
         'chatgpt': 'ChatGPT', 'codexbar': 'CodexBar', 'daisydisk': 'DaisyDisk',
@@ -798,7 +798,7 @@ def marktext(check_only, log, console=None):
             command(['/usr/bin/codesign', '--verify', '--strict', str(app)], log, timeout=120)
         if not check_only:
             resolved = {'version': version, 'url': url, 'sha256': digest[7:], 'artifact': entry['artifact'], 'adopt': True, 'os': 'macos/arm64'}
-            generated_marktext(resolved)
+            generated_macos_app('marktext', resolved)
             atomic_write(STATE / 'marktext/release.json', json.dumps(dict(resolved, installed=installed, verified_at=now()), indent=2) + '\n')
         return {'state': 'current', 'installed': installed, 'eligible_release': version}
     if check_only:
@@ -810,7 +810,7 @@ def marktext(check_only, log, console=None):
     # fresh bootstrap never applies stale release fields cached by its parent.
     resolved = {'version': version, 'url': url, 'sha256': digest[7:],
                 'artifact': entry['artifact'], 'adopt': True, 'os': 'macos/arm64'}
-    isolated = generated_marktext(resolved)
+    isolated = generated_macos_app('marktext', resolved)
     command([MISE, 'bootstrap', 'packages', 'apply', key, '-y'], log, env=isolated)
     command(['/usr/bin/codesign', '--verify', '--strict', str(app)], log, timeout=120)
     actual = plistlib.loads(info.read_bytes())['CFBundleShortVersionString']
@@ -820,10 +820,10 @@ def marktext(check_only, log, console=None):
     return {'state': 'updated', 'installed': version, 'sha256': digest[7:]}
 
 
-def generated_marktext(resolved):
-    config_dir = STATE / 'marktext'
+def generated_macos_app(name, resolved):
+    config_dir = STATE / name
     generated = config_dir / 'config.toml'
-    text = '[bootstrap.packages."macos-app:marktext"]\n' + ''.join(
+    text = f'[bootstrap.packages."macos-app:{name}"]\n' + ''.join(
         f'{key} = {json.dumps(value)}\n' for key, value in resolved.items())
     tomllib.loads(text)
     atomic_write(generated, text)
@@ -832,6 +832,50 @@ def generated_marktext(resolved):
                 MISE_SYSTEM_CONFIG_FILE=str(config_dir / 'absent-system.toml'),
                 MISE_OVERRIDE_CONFIG_FILENAMES='__no_project_config__.toml',
                 MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES='__no_tool_versions__')
+
+
+def pymol(check, log, console=None):
+    if not tomllib.loads(CONFIG.read_text()).get('vars', {}).get('pymol_native'):
+        return {'state': 'not-configured'}
+    app = APPLICATIONS / pymol_release.BUNDLE
+    release = pymol_release.latest()
+    version = release['version']
+    package_version = f"{version}_{release['build']}"
+    before, native = pymol_release.installed(app)
+    owned = pymol_release.receipt(STATE, app)
+    comparison = compare_numeric_versions(before, version, pad=True) if before else -1
+    evidence = {'source': pymol_release.PAGE, 'installed': before, 'available': version, 'checked_at': now()}
+    if comparison > 0 or (comparison == 0 and owned and owned.startswith(version + '_')
+                          and int(owned.split('_')[1]) > release['build']):
+        return {'state': 'newer', 'vendor_check': dict(evidence, state='newer')}
+    if comparison == 0 and native and owned == package_version:
+        return {'state': 'current', 'vendor_check': dict(evidence, state='current')}
+    eligible = release['created'] + timedelta(hours=24)
+    if datetime.now(timezone.utc) < eligible:
+        return {'state': 'held', 'vendor_check': dict(evidence, state='held'),
+                'notes': [f'PyMOL {version} becomes eligible {eligible.astimezone():%Y-%m-%d %H:%M %Z}.']}
+    plans = [{'name': 'PyMOL', 'kind': 'version', 'before': before, 'after': version}]
+    pending = {'plans': plans, 'vendor_check': dict(evidence, state='update-available')}
+    if check:
+        return dict(pending, state='update-available')
+    if is_running(app):
+        return dict(pending, state='deferred-running-app')
+    if app.exists() and any(app.rglob('*.lic')):
+        raise RuntimeError('A license is stored inside PyMOL.app. Move it to a user license location before updating.')
+    command = partial(run, log=log, console=console)
+    sha256 = pymol_release.verified_digest(release, command)
+    if is_running(app):
+        return dict(pending, state='deferred-running-app')
+    if pymol_release.installed(app) != (before, native) or pymol_release.receipt(STATE, app) != owned:
+        raise RuntimeError('PyMOL changed during verification. Retry maintenance to check the new installation.')
+    resolved = {'version': package_version, 'url': release['url'], 'sha256': sha256,
+                'artifact': app.name, 'adopt': True, 'os': 'macos/arm64'}
+    isolated = generated_macos_app('pymol', resolved)
+    command([MISE, 'bootstrap', 'packages', 'apply', 'macos-app:pymol', '-y'], env=isolated)
+    if pymol_release.installed(app) != (version, True) or pymol_release.receipt(STATE, app) != package_version:
+        raise RuntimeError('Could not verify the installed Apple Silicon PyMOL build and Mise ownership')
+    command(['/usr/bin/codesign', '--verify', '--deep', '--strict', '-R', pymol_release.REQUIREMENT, app], timeout=300)
+    return {'state': 'updated', 'vendor_check': dict(evidence, state='current', installed=version), 'sha256': sha256}
 
 
 # Installed-state observers are read-only and avoid network metadata refreshes.
@@ -903,6 +947,10 @@ def snapshot(name):
         if not result:
             raise RuntimeError('No installed variable fonts could be inspected')
         return result
+    if name == 'pymol':
+        app = APPLICATIONS / pymol_release.BUNDLE
+        version, native = pymol_release.installed(app)
+        return {str(app): entity('PyMOL', f"{version} ({'arm64' if native else 'Intel'})")} if version else {}
     if name == 'marktext':
         artifact = config.get('vars', {}).get('marktext_artifact') or config.get('bootstrap', {}).get('packages', {}).get('macos-app:marktext', {}).get('artifact')
         return app_snapshot(APPLICATIONS / artifact, 'MarkText') if artifact else {}
@@ -1095,6 +1143,8 @@ def inventory():
     """Observed host state; failures remain explicit and never imply removal."""
     config = tomllib.loads(CONFIG.read_text())
     stages = ['mise', 'tools', 'brew', 'shell-repositories', 'shell-completions', 'variable-fonts', 'marktext']
+    if config.get('vars', {}).get('pymol_native'):
+        stages.append('pymol')
     if 'rust' in config.get('tools', {}):
         stages.append('rustup')
     stages += [key for key in config.get('bootstrap', {}).get('packages', {}) if key.startswith('brew-cask:')]
@@ -2252,6 +2302,7 @@ def main(argv=None):
     parser.add_argument('--history', action='store_true', help='Show bounded local report history')
     parser.add_argument('--limit', type=int, default=10, choices=range(1, 61), metavar='1..60')
     parser.add_argument('--marktext', action='store_true', help='Resolve and apply MarkText for bootstrap')
+    parser.add_argument('--pymol', action='store_true', help='Resolve and apply native PyMOL for bootstrap')
     parser.add_argument('--zoom', action='store_true', help='Authorize the Zoom package in a terminal when the app is closed')
     parser.add_argument('--review', metavar='ID')
     parser.add_argument('--assessment', choices=audit_reviews.ASSESSMENTS)
@@ -2304,6 +2355,11 @@ def main(argv=None):
             console.summary(skip)
             return os.EX_TEMPFAIL
         LOG.parent.mkdir(parents=True, exist_ok=True)
+        if args.pymol:
+            with LOG.open('a+', buffering=1) as log:
+                result = pymol(args.check, log, console)
+            console.say(json.dumps(result, indent=2), force=True)
+            return 0
         if args.zoom:
             with LOG.open('a+', buffering=1) as log:
                 result = zoom_update(args.check, log, command, interactive=True)
@@ -2445,6 +2501,8 @@ def main(argv=None):
             else:
                 step('variable-fonts', lambda: command([MISE, 'bootstrap', '--only', 'dotfiles', '--skip-dirty', '-y'], log, timeout=300))
             step('marktext', lambda: marktext(args.check, log, console=console))
+            if tomllib.loads(CONFIG.read_text()).get('vars', {}).get('pymol_native'):
+                step('pymol', lambda: pymol(args.check, log, console))
             packages = tomllib.loads(CONFIG.read_text())['bootstrap']['packages']
             for key in packages:
                 if key.startswith('macos-app:') and key != 'macos-app:marktext':

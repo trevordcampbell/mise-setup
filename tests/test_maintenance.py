@@ -1559,9 +1559,10 @@ class SyncHealthHistoryTests(unittest.TestCase):
             def execute(cmd, env):
                 return maintenance.subprocess.check_output(['sh', '-ec', cmd], env=env, text=True)
             fresh = execute(hooks['final'], env).splitlines()
-            self.assertEqual(len(fresh), 2)
+            self.assertEqual(len(fresh), 3)
             self.assertIn('--marktext', fresh[0])
-            self.assertIn('shell:completions', fresh[1])
+            self.assertIn('--pymol', fresh[1])
+            self.assertIn('shell:completions', fresh[2])
             def command(args, log, **kwargs):
                 if '--skip' in args:
                     env['HOST_MAINTENANCE_POST_UPGRADE'] = kwargs['env']['HOST_MAINTENANCE_POST_UPGRADE']
