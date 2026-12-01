@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -20,6 +21,109 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 spec = importlib.util.spec_from_file_location('maintenance', Path(__file__).resolve().parents[1] / 'scripts/maintenance.py')
 maintenance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(maintenance)
+
+
+class ZoomMaintenanceTests(unittest.TestCase):
+    latest = '7.2.5.90525'
+    previous = '6.3.6.47101'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.app = root / 'zoom.us.app'
+        self.receipt = root / 'Caskroom/zoom/version/.mise-cask.toml'
+        self.log = io.StringIO()
+        self.command = Mock()
+        for patcher in (patch.multiple(maintenance, APPLICATIONS=root, PREFIX=root),
+                        patch.object(maintenance, 'json_url', return_value={'token': 'zoom', 'version': self.latest})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.write_app(self.previous)
+
+    def write_app(self, version):
+        path = self.app / 'Contents/Info.plist'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'us.zoom.xos', 'CFBundleVersion': version}))
+
+    def enroll(self):
+        self.receipt.parent.mkdir(parents=True, exist_ok=True)
+        self.receipt.write_text('pkg_ids = ["us.zoom.pkg.videomeeting"]\napps = []\n')
+
+    def test_open_zoom_skips_enrollment_and_upgrades_in_both_modes(self):
+        for owned in (False, True):
+            if owned:
+                self.enroll()
+            for interactive in (False, True):
+                with patch.object(maintenance, 'zoom_open', return_value=True), patch.object(maintenance.subprocess, 'run') as run:
+                    result = maintenance.zoom_update(False, self.log, self.command, interactive=interactive)
+                    run.assert_not_called()
+                self.assertEqual(result['state'], 'deferred-running-app')
+                self.assertEqual(result['plans'][0]['after'], self.latest)
+                self.command.assert_not_called()
+
+    def test_preview_and_unattended_update_without_authorization(self):
+        self.enroll()
+        with patch.object(maintenance, 'zoom_open', return_value=False), patch.object(maintenance.subprocess, 'run') as run:
+            self.assertEqual(maintenance.zoom_update(True, self.log, self.command)['state'], 'update-available')
+            run.assert_not_called()
+            run.return_value.returncode = 1
+            self.assertEqual(maintenance.zoom_update(False, self.log, self.command)['state'], 'deferred-authorization')
+            self.command.assert_not_called()
+            self.write_app(self.latest)
+            result = maintenance.cask_update('brew-cask:zoom', False, self.log, self.command)
+            self.assertEqual(result['state'], 'current')
+
+    def test_interactive_enrollment_verifies_new_build_and_receipt(self):
+        def install(args, **kwargs):
+            self.assertIn('apply', args)
+            self.assertEqual(kwargs['env']['MISE_SYSTEM_PACKAGES_ELEVATE_WITH'], str(maintenance.ZOOM_GUARD))
+            self.write_app(self.latest)
+            self.enroll()
+            return Mock(returncode=0)
+        with patch.object(maintenance, 'zoom_open', return_value=False), patch.object(maintenance.subprocess, 'run', side_effect=install):
+            result = maintenance.zoom_update(False, self.log, self.command, interactive=True)
+        self.assertEqual(result['state'], 'updated')
+        self.assertEqual(result['vendor_check']['installed'], self.latest)
+
+    def test_late_running_app_and_failed_installer_do_not_claim_success(self):
+        self.enroll()
+        with patch.object(maintenance, 'zoom_open', side_effect=[False, True]), patch.object(maintenance.subprocess, 'run', return_value=Mock(returncode=0)):
+            result = maintenance.zoom_update(False, self.log, self.command)
+            self.assertIn('upgrade', self.command.call_args.args[0])
+            self.assertEqual(self.command.call_args.kwargs['env']['MISE_ZOOM_INTERACTIVE'], '0')
+            self.assertEqual(result['state'], 'deferred-running-app')
+        with patch.object(maintenance, 'zoom_open', return_value=False), patch.object(maintenance.subprocess, 'run', return_value=Mock(returncode=0)):
+            with self.assertRaisesRegex(RuntimeError, 'did not verify'):
+                maintenance.zoom_update(False, self.log, self.command)
+
+    def test_installer_rechecks_after_authorization_and_never_prompts_when_unattended(self):
+        # Simulate a meeting starting while sudo is acquiring authorization.
+        # All process checks and privileged commands here are disposable fixtures.
+        root = self.app.parent
+        pgrep, sudo = root / 'pgrep', root / 'sudo'
+        pgrep.write_text('#!/bin/sh\ntest -f "$ZOOM_TEST_ROOT/open"\n')
+        sudo.write_text('#!/bin/sh\necho "$*" >> "$ZOOM_TEST_ROOT/calls"\n'
+                        'if [ "$ZOOM_STARTS" = 1 ]; then touch "$ZOOM_TEST_ROOT/open"; fi\n')
+        for script in (pgrep, sudo):
+            script.chmod(0o755)
+        guard = root / 'guard'
+        guard.write_text(maintenance.ZOOM_GUARD.read_text().replace('/usr/bin/pgrep', str(pgrep))
+                         .replace('/usr/bin/sudo', str(sudo)))
+        args = ['/bin/sh', guard, 'installer', '-pkg', '/tmp/zoomusInstallerFull.pkg', '-target', '/']
+        calls, opened = root / 'calls', root / 'open'
+        for interactive, auth in [('0', '-n -v'), ('1', '-v')]:
+            env = dict(os.environ, ZOOM_TEST_ROOT=str(root), MISE_ZOOM_INTERACTIVE=interactive)
+            for starts in ('1', '0'):
+                result = subprocess.run(args, env=dict(env, ZOOM_STARTS=starts), capture_output=True)
+                if starts == '1':
+                    self.assertEqual(result.returncode, 75)
+                    self.assertEqual(calls.read_text().splitlines(), [auth])
+                    opened.unlink()
+                else:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(calls.read_text().splitlines(), [auth, '-n /usr/sbin/installer ' + ' '.join(args[3:])])
+                calls.unlink()
 
 
 class UpdateSafetyTests(unittest.TestCase):

@@ -140,6 +140,8 @@ def outcome(result):
         return '·', 'Uses its own updater while open', '2'
     if state == 'deferred-running-app':
         return '↷', 'Deferred — app is running', '33'
+    if state == 'deferred-authorization':
+        return '↷', 'Administrator approval needed', '33'
     if result.get('changes'):
         return '✓', '; '.join(format_change(c) for c in result['changes']), '32'
     if result.get('plans'):
@@ -298,6 +300,9 @@ class Console:
             elif state == 'deferred-running-app':
                 target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
                 waiting.append(f'{target} — close the app before the next run.')
+            elif state == 'deferred-authorization':
+                target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
+                waiting.append(f'{target} — run mise run maintenance:zoom in Terminal to authorize.')
             else:
                 available.extend(format_change(p, planned=True) for p in stage_plans)
             ambiguous = 'installed app is current, newer, or incomparable' in messages and not stage_plans and not vendor
@@ -901,6 +906,10 @@ def snapshot(name):
     if name == 'marktext':
         artifact = config.get('vars', {}).get('marktext_artifact') or config.get('bootstrap', {}).get('packages', {}).get('macos-app:marktext', {}).get('artifact')
         return app_snapshot(APPLICATIONS / artifact, 'MarkText') if artifact else {}
+    if name == 'brew-cask:zoom':
+        app = APPLICATIONS / 'zoom.us.app'
+        installed = zoom_version(app)
+        return {str(app): entity('Zoom', installed)} if installed else {}
     if name.startswith('brew-cask:'):
         receipts = list((PREFIX / 'Caskroom' / cask_token(name)).glob('*/.mise-cask.toml'))
         if not receipts:
@@ -1450,7 +1459,101 @@ def orbstack_update(key, check, log, command):
     return result
 
 
+ZOOM_GUARD = Path(__file__).with_name('zoom-installer.sh')
+
+
+def zoom_version(app):
+    if app.is_symlink():
+        raise ValueError('Unexpected symbolic link at the Zoom installation path')
+    if not app.exists():
+        return None
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    version = info.get('CFBundleVersion', '')
+    if info.get('CFBundleIdentifier') != 'us.zoom.xos' or not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', version):
+        raise ValueError('Unexpected Zoom app identity or build version')
+    return version
+
+
+def zoom_owned():
+    receipts = list((PREFIX / 'Caskroom/zoom').glob('*/.mise-cask.toml'))
+    if not receipts:
+        return False
+    if len(receipts) != 1 or 'us.zoom.pkg.videomeeting' not in tomllib.loads(receipts[0].read_text()).get('pkg_ids', []):
+        raise ValueError('Cannot verify the Zoom package ownership receipt')
+    return True
+
+
+def zoom_open():
+    check = subprocess.run([ZOOM_GUARD, '--check-idle'], capture_output=True, text=True, timeout=15)
+    if check.returncode not in (0, 75):
+        raise RuntimeError('Cannot establish whether Zoom is open: ' + check.stderr.strip())
+    return check.returncode == 75
+
+
+def zoom_update(check, log, command, *, interactive=False, console=None):
+    key = 'brew-cask:zoom'
+    app = APPLICATIONS / 'zoom.us.app'
+    source = 'https://formulae.brew.sh/api/cask/zoom.json'
+    cask = json_url(source)
+    latest = cask['version']
+    if cask['token'] != 'zoom' or not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', latest):
+        raise ValueError('Unexpected Zoom desktop cask version')
+    owned, before = zoom_owned(), zoom_version(app)
+    comparison = compare_numeric_versions(before, latest) if before else -1
+    state = 'current' if comparison == 0 else 'newer' if comparison > 0 else 'update-available'
+    evidence = {'state': state, 'installed': before, 'available': latest, 'source': source, 'checked_at': now()}
+    result = {'state': state, 'vendor_check': evidence}
+    if comparison >= 0 and owned:
+        return result
+    if comparison > 0:
+        result['notes'] = ['Installed Zoom is ahead of the cask. Registration will retry when the cask catches up.']
+        return result
+    if comparison < 0:
+        result['plans'] = [{'name': 'Zoom', 'kind': 'version', 'before': before, 'after': latest}]
+    elif not owned:
+        result['notes'] = ['The installed Zoom package still needs to be registered with Mise.']
+    if zoom_open():
+        return dict(result, state='deferred-running-app')
+    if check:
+        return result
+    # Enrollment is a pkg installation too. On a new or unmanaged Mac use the
+    # interactive path with its last-moment guard after download and authorization.
+    if not interactive and (not owned or subprocess.run(['/usr/bin/sudo', '-n', 'true'], stdin=subprocess.DEVNULL,
+            capture_output=True, start_new_session=True, timeout=10).returncode):
+        return dict(result, state='deferred-authorization')
+    args = [MISE, '-C', HOME, 'bootstrap', 'packages', 'upgrade' if owned else 'apply', key, '-y']
+    installer_env = dict(ENV, MISE_SYSTEM_PACKAGES_ELEVATE_WITH=str(ZOOM_GUARD),
+                         MISE_ZOOM_INTERACTIVE='1' if interactive else '0')
+    if interactive:
+        # Keep the terminal for system sudo, and let the guard check again at
+        # the actual installer boundary. Never elevate Mise or the repository.
+        if console:
+            console.stop_progress()
+            console.say(f'Installing Zoom {latest}. macOS may request administrator approval.')
+        proc = subprocess.run(args, cwd=HOME, env=installer_env)
+        if proc.returncode:
+            if zoom_open():
+                return dict(result, state='deferred-running-app')
+            raise RuntimeError(f'Zoom package command exited {proc.returncode}')
+    else:
+        try:
+            command(args, log, timeout=1800, env=installer_env)
+        except RuntimeError:
+            if zoom_open():
+                return dict(result, state='deferred-running-app')
+            raise
+    after = zoom_version(app)
+    if after is None or compare_numeric_versions(after, latest) < 0 or not zoom_owned():
+        if zoom_open():
+            return dict(result, state='deferred-running-app')
+        raise RuntimeError('Mise did not verify the expected Zoom version and ownership after installation')
+    evidence.update(state='current' if after == latest else 'newer', installed=after)
+    return {'state': 'updated' if before != after else 'current', 'vendor_check': evidence}
+
+
 def cask_update(key, check, log, command):
+    if key == 'brew-cask:zoom':
+        return zoom_update(check, log, command)
     if key == 'brew-cask:orbstack':
         return orbstack_update(key, check, log, command)
     if key == 'brew-cask:grok-build-app':
@@ -2149,6 +2252,7 @@ def main(argv=None):
     parser.add_argument('--history', action='store_true', help='Show bounded local report history')
     parser.add_argument('--limit', type=int, default=10, choices=range(1, 61), metavar='1..60')
     parser.add_argument('--marktext', action='store_true', help='Resolve and apply MarkText for bootstrap')
+    parser.add_argument('--zoom', action='store_true', help='Authorize the Zoom package in a terminal when the app is closed')
     parser.add_argument('--review', metavar='ID')
     parser.add_argument('--assessment', choices=audit_reviews.ASSESSMENTS)
     parser.add_argument('--reason')
@@ -2200,6 +2304,16 @@ def main(argv=None):
             console.summary(skip)
             return os.EX_TEMPFAIL
         LOG.parent.mkdir(parents=True, exist_ok=True)
+        if args.zoom:
+            with LOG.open('a+', buffering=1) as log:
+                result = zoom_update(args.check, log, command, interactive=True)
+                log.write(f'[{now()}] Zoom: {json.dumps(result)}\n')
+            version = result['vendor_check'].get('installed') or 'not installed'
+            message = 'Zoom is open. Update deferred.' if result['state'] == 'deferred-running-app' else f"Zoom {version} · {result['state']}"
+            console.say(message, force=True)
+            for note in result.get('notes', []):
+                console.say(note, force=True)
+            return 0
         rotate_logs()
         started = time.monotonic()
         report = {'started_at': now(), 'check_only': args.check, 'results': {}, 'errors': [], 'log': str(LOG), 'schema_version': 5, 'origin': 'preview' if args.check else 'scheduled' if args.scheduled else 'manual'}
@@ -2346,7 +2460,11 @@ def main(argv=None):
             for key in packages:
                 if not key.startswith('brew-cask:'):
                     continue
-                step(key, lambda k=key: cask_update(k, args.check, log, command))
+                if (key == 'brew-cask:zoom' and not (args.check or args.scheduled or args.json_output)
+                        and console.terminal and sys.stdin.isatty() and sys.stderr.isatty()):
+                    step(key, lambda: zoom_update(False, log, command, interactive=True, console=console))
+                else:
+                    step(key, lambda k=key: cask_update(k, args.check, log, command))
             report['finished_at'] = now()
             report['elapsed_seconds'] = round(time.monotonic() - started, 3)
             report['state'] = 'interrupted' if report.get('interrupted') else 'failed' if report['errors'] else 'success'

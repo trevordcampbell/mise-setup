@@ -71,6 +71,7 @@ osv-scanner = "latest"
 "brew-cask:antigravity" = { version = "latest", adopt = true }
 "brew-cask:t3-code" = { version = "latest", adopt = true }
 "brew-cask:blender" = "latest"
+"brew-cask:zoom" = "latest"
 "brew-cask:font-poppins" = { version = "latest", adopt = true }
 
 [bootstrap.services.mise-tool-update]
@@ -103,6 +104,13 @@ flag "--verbose" help="Show each stage and stream command output"
 flag "--json" help="Print the structured report on stdout"
 '''
 run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh"'
+
+[tasks."maintenance:zoom"]
+raw = true
+quiet = true
+description = "Install or update Zoom when closed, with administrator authorization"
+dir = "~"
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --zoom'
 
 [tasks."maintenance:check"]
 raw = true
