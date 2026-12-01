@@ -217,7 +217,7 @@ class VendorReleaseTests(unittest.TestCase):
         info.parent.mkdir(parents=True, exist_ok=True)
         info.write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=version,
                         CFBundleVersion=build, CFBundleIdentifier=identifier, **extras)))
-        if key == 'brew-cask:cursor':
+        if key == 'brew-cask:grok-build-app':
             product = app / 'Contents/Resources/app/product.json'
             product.parent.mkdir(parents=True, exist_ok=True)
             product.write_text('{"quality": "stable", "commit": "different-source-hash"}')
@@ -327,13 +327,13 @@ class VendorReleaseTests(unittest.TestCase):
         assessment = maintenance.assess_vendor_release(self.key, self.release)
         report = {'state': 'success', 'schema_version': 3, 'errors': [], 'changes': [],
                   'results': {self.key: {'state': 'current', 'vendor_check': assessment},
-                              'brew-cask:cursor': {'state': 'newer', 'vendor_check':
+                              'brew-cask:grok-build-app': {'state': 'newer', 'vendor_check':
                                   dict(assessment, state='newer', installed='3.27.0', available='3.26.13')}}}
         output = io.StringIO()
         with redirect_stdout(output): maintenance.Console().summary(report)
         self.assertNotIn('Chrome', output.getvalue())
-        self.assertNotIn(maintenance.label('brew-cask:cursor'), output.getvalue())
-        self.assertEqual(report['results']['brew-cask:cursor']['vendor_check']['available'], '3.26.13')
+        self.assertNotIn(maintenance.label('brew-cask:grok-build-app'), output.getvalue())
+        self.assertEqual(report['results']['brew-cask:grok-build-app']['vendor_check']['available'], '3.26.13')
         self.assertNotIn('verification unavailable', output.getvalue())
         self.assertNotIn('incomparable', output.getvalue())
 
@@ -398,8 +398,8 @@ class VendorReleaseTests(unittest.TestCase):
             with self.subTest(invalid=invalid), patch.object(maintenance.platform, 'machine', return_value='arm64'), patch.object(maintenance, 'urlopen', return_value=io.BytesIO(invalid.encode())), self.assertRaises(ValueError):
                 maintenance.vendor_release('brew-cask:antigravity')
 
-    def test_cursor_stable_version_is_independent_of_artifact_hash(self):
-        key = 'brew-cask:cursor'
+    def test_grok_build_stable_version_is_independent_of_artifact_hash(self):
+        key = 'brew-cask:grok-build-app'
         self.write_app(key, '3.26.13', '3.26.13')
         payload = {'name': '3.26.13', 'url': 'https://downloads.cursor.com/production/' + 'a'*40 + '/darwin/arm64/Cursor-darwin-arm64.zip'}
         with patch.object(maintenance.platform, 'machine', return_value='arm64'), patch.object(maintenance, 'json_url', return_value=payload) as fetch:
@@ -410,10 +410,10 @@ class VendorReleaseTests(unittest.TestCase):
         with patch.object(maintenance.platform, 'machine', return_value='arm64'), patch.object(maintenance, 'json_url', return_value=payload), self.assertRaises(ValueError):
             maintenance.vendor_release(key)
 
-    def test_renamed_cursor_uses_owned_bundle_and_defers_while_running(self):
-        key = 'brew-cask:cursor'
-        app = self.write_app(key, '3.32.22', '3.32.22').rename(self.apps / 'Grok Build.app')
-        receipt = maintenance.PREFIX / 'Caskroom/cursor/old/.mise-cask.toml'
+    def test_grok_build_uses_owned_bundle_and_defers_while_running(self):
+        key = 'brew-cask:grok-build-app'
+        app = self.write_app(key, '3.32.22', '3.32.22')
+        receipt = maintenance.PREFIX / 'Caskroom/grok-build-app/old/.mise-cask.toml'
         receipt.parent.mkdir(parents=True)
         receipt.write_text(f'apps = [{json.dumps(str(app))}]\n')
         release = {'version': '3.32.23'}
@@ -424,25 +424,20 @@ class VendorReleaseTests(unittest.TestCase):
              patch.object(maintenance, 'is_running', side_effect=lambda p: p == app):
             result = maintenance.cask_update(key, False, io.StringIO(), dry_run)
         self.assertEqual(result['state'], 'deferred-running-app')
-        self.assertEqual(result['plans'], [{'name': 'Grok Build (Cursor)', 'kind': 'version',
+        self.assertEqual(result['plans'], [{'name': 'Grok Build', 'kind': 'version',
                                             'before': '3.32.22', 'after': '3.32.23'}])
         receipt.write_text(f'apps = [{json.dumps(str(self.apps / "Cursor.app"))}]\n')
         with self.assertRaisesRegex(ValueError, 'receipt'):
             maintenance.cask_update(key, False, io.StringIO(), None)
-        self.write_app(key, '3.32.22', '3.32.22')
-        with self.assertRaisesRegex(ValueError, 'Both Cursor.app and Grok Build.app'):
+        (self.apps / 'Cursor.app').mkdir()
+        with self.assertRaisesRegex(ValueError, 'former filename'):
             maintenance.cask_update(key, False, io.StringIO(), None)
 
     def test_unowned_grok_build_is_adoptable_only_at_the_desktop_cask_target(self):
-        key = 'brew-cask:cursor'
-        self.write_app(key, '3.32.23', '3.32.23').rename(self.apps / 'Grok Build.app')
-        maintenance.CONFIG.write_text('[bootstrap.packages]\n"brew-cask:cursor" = {adopt = true}\n')
-        cask = {'token': 'cursor', 'artifacts': [{'app': ['Cursor.app'], 'target': '/Applications/Cursor.app'}]}
-        with patch.object(maintenance, 'json_url', return_value=cask), \
-             patch.object(maintenance, 'vendor_release', return_value={'version': '3.32.23'}):
-            with self.assertRaisesRegex(ValueError, 'cannot currently adopt'):
-                maintenance.cask_update(key, False, io.StringIO(), None)
-            cask['artifacts'] = [{'app': ['Grok Build.app'], 'target': '/Applications/Grok Build.app'}]
+        key = 'brew-cask:grok-build-app'
+        self.write_app(key, '3.32.23', '3.32.23')
+        maintenance.CONFIG.write_text('[bootstrap.packages]\n"brew-cask:grok-build-app" = {adopt = true}\n')
+        with patch.object(maintenance, 'vendor_release', return_value={'version': '3.32.23'}):
             preview = maintenance.cask_update(key, True, io.StringIO(), None)
             self.assertEqual(preview['state'], 'current')
             self.assertIn('register', preview['notes'][0])
@@ -1579,6 +1574,17 @@ class SyncHealthHistoryTests(unittest.TestCase):
         report = {'state': 'success', 'schema_version': 3, 'results': {}, 'errors': [], 'changes': [], 'since_previous_run': changes}
         with redirect_stdout(self.fixture.stdout): maintenance.Console().summary(report)
         self.assertIn('Changed before this run', self.fixture.stdout.getvalue())
+
+    def test_grok_build_rename_compares_versions_across_old_reports(self):
+        old, new = 'brew-cask:cursor', 'brew-cask:grok-build-app'
+        previous = {'inventory_after': {old + '//Applications/Cursor.app':
+                    maintenance.entity('Cursor', '3.32.24', stage=old)}}
+        current = {new + '//Applications/Grok Build.app': maintenance.entity('Grok Build', '3.32.24', stage=new)}
+        self.assertEqual(maintenance.background_changes(previous, current, {}), [])
+        current[new + '//Applications/Grok Build.app']['value'] = '3.33.4'
+        change, = maintenance.background_changes(previous, current, {})
+        self.assertEqual((change['name'], change['action'], change['before'], change['after']),
+                         ('Grok Build', 'updated', '3.32.24', '3.33.4'))
 
     def test_removed_declaration_is_not_reported_as_app_uninstall(self):
         previous = {'inventory_after': {'brew-cask:example/app': maintenance.entity('Example', '1', stage='brew-cask:example')}}

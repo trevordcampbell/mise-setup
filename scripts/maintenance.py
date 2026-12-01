@@ -95,7 +95,7 @@ def label(name):
         'gh': 'GitHub CLI', 'cargo:zpl_toolchain_cli': 'ZPL toolchain',
         'brew-cask:claude': 'Claude Desktop', 'claude': 'Claude Code', 'audit': 'Security audit', 'dependency-audit': 'Tool dependencies', 'osv-scanner': 'OSV-Scanner',
         'brew-cask:antigravity': 'Antigravity Desktop', 'agy': 'Antigravity CLI',
-        'brew-cask:cursor': 'Grok Build (Cursor)',
+        'brew-cask:grok-build-app': 'Grok Build',
         'github:skw398/scap': 'Scap', 'uv': 'uv', 'pnpm': 'pnpm',
     }
     short = name.split('/')[-1] if name.startswith('brew-cask:') and '/' in name else name.removeprefix('brew-cask:').removeprefix('brew:')
@@ -1140,6 +1140,8 @@ def background_changes(previous, before, errors):
     if not previous or 'inventory_after' not in previous:
         return []
     def owner(stage):
+        if stage == 'brew-cask:cursor':  # Reports saved before the desktop cask rename.
+            return 'brew-cask:grok-build-app'
         return 'brew-cask:' + cask_token(stage) if stage.startswith('brew-cask:') else stage
 
     def by_receipt(inventory):
@@ -1148,7 +1150,9 @@ def background_changes(previous, before, errors):
         for key, entry in inventory.items():
             stage = entry['stage']
             receipt = owner(stage)
-            if receipt != stage and key.startswith(stage + '/'):
+            if stage == 'brew-cask:cursor' and key == stage + '/' + str(APPLICATIONS / 'Cursor.app'):
+                key = receipt + '/' + str(APPLICATIONS / 'Grok Build.app')
+            elif receipt != stage and key.startswith(stage + '/'):
                 key = receipt + key[len(stage):]
             normalized[key] = dict(entry, stage=receipt)
         return normalized
@@ -1206,49 +1210,32 @@ VENDOR_APPS = {
     'brew-cask:steipete/tap/codexbar': desktop_releases.APPS['codexbar'],
     **{'brew-cask:' + name: app for name, app in desktop_releases.APPS.items()},
     'brew-cask:antigravity': ('Antigravity.app', 'com.google.antigravity'),
-    'brew-cask:cursor': ('Cursor.app', 'com.todesktop.230313mzl4w4u92'),
+    'brew-cask:grok-build-app': ('Grok Build.app', 'com.todesktop.230313mzl4w4u92'),
     'brew-cask:google-chrome': ('Google Chrome.app', 'com.google.Chrome'),
     'brew-cask:chatgpt': ('ChatGPT.app', 'com.openai.codex'),
 }
 SPARKLE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
 
 
-def vendor_app(key):
-    app = APPLICATIONS / VENDOR_APPS[key][0]
-    if key != 'brew-cask:cursor':
-        return app
-    renamed = APPLICATIONS / 'Grok Build.app'
-    if not os.path.lexists(renamed):
-        return app
-    if os.path.lexists(app):
-        raise ValueError('Both Cursor.app and Grok Build.app are present. Review the two copies before updating.')
-    return renamed
-
-
-def check_cursor_target(app):
-    """Avoid adopting an unrelated app or installing a second copy across the rename."""
+def check_grok_build_target(app):
+    # An older bootstrap checkout can still own a copy under the former filename.
+    if os.path.lexists(APPLICATIONS / 'Cursor.app'):
+        raise ValueError('The editor is still installed under its former filename. Migrate that copy before installing Grok Build.')
     if not os.path.lexists(app):
         return
     if app.is_symlink() or not app.is_dir():
         raise ValueError(f'Expected a desktop app directory at {app}')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    if info.get('CFBundleIdentifier') != VENDOR_APPS['brew-cask:cursor'][1]:
+    if info.get('CFBundleIdentifier') != VENDOR_APPS['brew-cask:grok-build-app'][1]:
         raise ValueError(f'Unexpected bundle identity for {app.name}')
-    receipts = list((PREFIX / 'Caskroom/cursor').glob('*/.mise-cask.toml'))
-    if receipts:
-        if len(receipts) != 1 or tomllib.loads(receipts[0].read_text()).get('apps') != [str(app)]:
-            raise ValueError(f'The Cursor cask receipt does not uniquely identify {app.name}. Review Mise ownership before updating.')
-        return
-    # On a restore, only let Mise adopt an existing app at the cask's declared destination.
-    cask = json_url('https://formulae.brew.sh/api/cask/cursor.json')
-    targets = [entry.get('target') for entry in cask['artifacts'] if 'app' in entry]
-    if cask.get('token') != 'cursor' or targets != [str(Path('/Applications') / app.name)]:
-        raise ValueError(f'The Cursor cask cannot currently adopt {app.name} at its installed path. Check the cask destination before installing another copy.')
+    receipts = list((PREFIX / 'Caskroom/grok-build-app').glob('*/.mise-cask.toml'))
+    if receipts and (len(receipts) != 1 or tomllib.loads(receipts[0].read_text()).get('apps') != [str(app)]):
+        raise ValueError(f'The Grok Build receipt does not uniquely identify {app.name}. Review Mise ownership before updating.')
 
 
 def numeric_version(value):
     # Compare only known numeric vendor formats, never a marketing version
-    # against an unrelated bundle build or Cursor's artifact/source hashes.
+    # against an unrelated bundle build or artifact/source hashes.
     if not isinstance(value, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', value):
         raise ValueError(f'Unsupported vendor version: {value!r}')
     return tuple(map(int, value.split('.')))
@@ -1295,14 +1282,14 @@ def vendor_release(key):
         if len(matched) != 1:
             raise ValueError('Antigravity desktop manifest lacks a matching Google macOS update artifact')
         return desktop_releases.release(source, version, **desktop_releases.electron_asset(files[0], matched[0], matched[0]))
-    if key == 'brew-cask:cursor':
+    if key == 'brew-cask:grok-build-app':
         arch = 'arm64' if arm else 'x64'
         source = f'https://api2.cursor.sh/updates/api/update/darwin-{arch}/cursor/0.0.0/stable'
         data = json_url(source)
         version = data['name']
         numeric_version(version)
         if not re.fullmatch(r'https://downloads\.cursor\.com/production/[0-9a-f]{40}/darwin/' + arch + r'/Cursor-darwin-' + arch + r'\.zip', data['url']):
-            raise ValueError('Unexpected Cursor stable artifact')
+            raise ValueError('Unexpected Grok Build stable artifact')
         artifact = desktop_releases.checksum_asset(data['url'], data.get('sha256hash')) or desktop_releases.signed_image(data['url'][:-4] + '.dmg')
         return desktop_releases.release(source, version, **artifact)
     if key == 'brew-cask:google-chrome':
@@ -1357,7 +1344,7 @@ def vendor_release(key):
 
 def assess_vendor_release(key, release, app=None):
     if app is None:
-        app = vendor_app(key)
+        app = APPLICATIONS / VENDOR_APPS[key][0]
     if not app.exists():
         available = release['version']
         if release.get('build'):
@@ -1367,7 +1354,7 @@ def assess_vendor_release(key, release, app=None):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != VENDOR_APPS[key][1]:
         raise ValueError(f'Unexpected bundle identity for {app.name}')
-    if key in ('brew-cask:cursor', 'brew-cask:devin-desktop', 'brew-cask:visual-studio-code'):
+    if key in ('brew-cask:grok-build-app', 'brew-cask:devin-desktop', 'brew-cask:visual-studio-code'):
         product = json.loads((app / 'Contents/Resources/app/product.json').read_text())
         if product.get('quality') != 'stable':
             raise ValueError(f'Installed {label(key)} is not on the stable channel')
@@ -1466,13 +1453,13 @@ def orbstack_update(key, check, log, command):
 def cask_update(key, check, log, command):
     if key == 'brew-cask:orbstack':
         return orbstack_update(key, check, log, command)
-    if key == 'brew-cask:cursor':
-        check_cursor_target(vendor_app(key))
+    if key == 'brew-cask:grok-build-app':
+        check_grok_build_target(APPLICATIONS / VENDOR_APPS[key][0])
     release, vendor_error, verified = None, None, None
     if key in VENDOR_APPS:
         try:
             release = vendor_release(key)
-            app = vendor_app(key)
+            app = APPLICATIONS / VENDOR_APPS[key][0]
             if app.exists():
                 assessment = assess_vendor_release(key, release, app)
                 log.write(f'[{now()}] {key} official vendor check: {json.dumps(assessment)}\n')
@@ -1508,7 +1495,7 @@ def cask_update(key, check, log, command):
         if assessment['state'] in ('current', 'newer'):
             result['state'] = assessment['state']
         else:
-            app = vendor_app(key)
+            app = APPLICATIONS / VENDOR_APPS[key][0]
             result['state'] = 'update-available' if check or not is_running(app) else 'deferred-running-app'
             result['plans'] = [{'name': label(key), 'kind': 'version',
                                 'before': assessment['installed'], 'after': assessment['available']}]
@@ -1545,7 +1532,7 @@ def native_cask_update(key, check, log, command):
         apps = []
     if key in VENDOR_APPS:
         # An existing app can be running even before bootstrap writes its first receipt.
-        bundle = vendor_app(key)
+        bundle = APPLICATIONS / VENDOR_APPS[key][0]
         if bundle.exists() and bundle not in apps:
             apps.append(bundle)
     running = any(is_running(app) for app in apps)

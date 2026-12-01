@@ -58,7 +58,7 @@ osv-scanner = "latest"
 "brew-cask:orbstack" = { version = "latest", adopt = true }
 
 # Additional desktop apps and complete font packages.
-"brew-cask:cursor" = { version = "latest", adopt = true }
+"brew-cask:grok-build-app" = { version = "latest", adopt = true }
 "brew-cask:devin-desktop" = { version = "latest", adopt = true }
 "brew-cask:google-chrome" = { version = "latest", adopt = true }
 "brew-cask:daisydisk" = { version = "latest", adopt = true }
