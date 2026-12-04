@@ -10,6 +10,28 @@ from scripts import desktop_releases as releases, maintenance
 
 
 class DesktopReleaseTests(unittest.TestCase):
+    def test_nightly_uses_the_tagged_arch_specific_updater_checksum(self):
+        version = '0.1.14-nightly.20261204.5690'
+        tag = 'v' + version
+        pointer = json.dumps({'tag_name': tag}).encode()
+        asset = f'T3-Code-{version}-arm64.dmg'
+        data = f"version: '{version}'\nfiles:\n  - url: {asset}\n    sha512: {'A' * 86}==\n".encode()
+        with patch.object(releases, 'fetch', side_effect=[pointer, data]) as fetch:
+            result = releases.t3_nightly('arm64')
+        base = 'https://github.com/pingdotgg/t3code/releases/download/'
+        self.assertEqual([c.args[0] for c in fetch.call_args_list],
+                         [base + 'update-feed/nightly.json', f'{base}{tag}/nightly-mac.yml'])
+        self.assertEqual((result['version'], result['channel']), (version, 'nightly'))
+        self.assertEqual(result['artifact'], {'url': f'{base}{tag}/{asset}', 'algorithm': 'sha512', 'digest': '00' * 64})
+        for manifest in [data.replace(b'arm64', b'x64'), data.replace(b'5690', b'5691', 1),
+                         data.replace(b'sha512:', b'other:'), data + b'stagingPercentage: 10\n']:
+            with patch.object(releases, 'fetch', side_effect=[pointer, manifest]), self.assertRaises(ValueError):
+                releases.t3_nightly('arm64')
+        for invalid in ['v0.1.14', 'v0.1.14-preview.20261204.1', 'v0.1.14-nightly.20261304.1']:
+            with patch.object(releases, 'fetch', return_value=json.dumps({'tag_name': invalid}).encode()) as fetch, self.assertRaises(ValueError):
+                releases.t3_nightly('arm64')
+            fetch.assert_called_once()
+
     def resolve(self, name, payload):
         data = json.dumps(payload).encode() if isinstance(payload, dict) else payload
         with patch.object(releases.platform, 'machine', return_value='arm64'), patch.object(releases, 'fetch', return_value=data):

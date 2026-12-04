@@ -1,5 +1,6 @@
 """Read stable macOS release metadata for self-updating desktop applications."""
 import base64
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ APPS = {
     'ledger-wallet': ('Ledger Wallet.app', 'com.ledger.live'),
     'claude': ('Claude.app', 'com.anthropic.claudefordesktop'),
     't3-code': ('T3 Code (Beta).app', 'com.t3tools.t3code'),
+    't3-code@nightly': ('T3 Code (Nightly).app', 'com.t3tools.t3code'),
 }
 
 GITHUB_RELEASES = {
@@ -153,19 +155,43 @@ def electron_asset(files, asset, url):
     return {'artifact': {'url': url, 'algorithm': 'sha512', 'digest': base64.b64decode(digests[0]).hex()}}
 
 
-def electron_release(source, template, arch):
+def electron_release(source, template, arch, *, nightly_version=None):
     feed = fetch(source).decode().replace('\r\n', '\n') + '\n'
-    versions = re.findall(r'''(?m)^version: (['"]?)([0-9.]+)\1[ \t]*$''', feed)
+    versions = re.findall(r'''(?m)^version: (['"]?)([^'"\s]+)\1[ \t]*$''', feed)
     files = re.findall(r'(?m)^files:[ \t]*\n((?:[ \t].*\n)+)', feed)
     if len(versions) != 1 or len(files) != 1:
         raise ValueError('Unrecognized macOS release manifest')
     version = versions[0][1]
+    if nightly_version is not None and version != nightly_version:
+        raise ValueError('T3 Nightly tag and macOS updater manifest disagree')
     asset = template.format(v=version, arch=arch)
     if asset not in re.findall(r'(?m)^[ \t]+- url: (\S+)[ \t]*$', files[0]):
         raise ValueError('Missing release artifact for this Mac')
     if re.search(r'(?m)^minimumSystemVersion:|^stagingPercentage:(?! 100[ \t]*$)', feed):
         raise ValueError('Release eligibility is restricted by the vendor')
-    return release(source, version, **electron_asset(files[0], asset, urljoin(source, asset)))
+    artifact = electron_asset(files[0], asset, urljoin(source, asset))
+    if nightly_version is not None:
+        if not artifact:
+            raise ValueError('Missing unique checksum for the T3 Nightly macOS installer')
+        return {'source': source, 'version': version, 'channel': 'nightly', **artifact}
+    return release(source, version, **artifact)
+
+
+def t3_nightly_version(version):
+    match = re.fullmatch(r'(\d+\.\d+\.\d+)-nightly\.(\d{8})\.(\d+)', version)
+    if not match:
+        raise ValueError(f'Expected a T3 Nightly version, got {version!r}')
+    return numbers(match[1]), date.fromisoformat(match[2]), int(match[3])
+
+
+def t3_nightly(arch):
+    root = 'https://github.com/pingdotgg/t3code/releases/download/'
+    tag = json.loads(fetch(root + 'update-feed/nightly.json'))['tag_name']
+    if not isinstance(tag, str) or not tag.startswith('v'):
+        raise ValueError('Unexpected T3 Nightly release tag')
+    version = tag[1:]
+    t3_nightly_version(version)
+    return electron_release(root + tag + '/nightly-mac.yml', 'T3-Code-{v}-{arch}.dmg', arch, nightly_version=version)
 
 
 def github_api_release(name, arch):
@@ -360,6 +386,8 @@ def latest(name, state, write):
     arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64'}.get(platform.machine())
     if not arch:
         raise ValueError('Unsupported Mac architecture')
+    if name == 't3-code@nightly':
+        return t3_nightly(arch)
     if name in GITHUB_RELEASES:
         return github_release(name, arch)
     if name in SPARKLE_FEEDS:

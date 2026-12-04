@@ -96,6 +96,7 @@ def label(name):
         'brew-cask:claude': 'Claude Desktop', 'claude': 'Claude Code', 'audit': 'Security audit', 'dependency-audit': 'Tool dependencies', 'osv-scanner': 'OSV-Scanner',
         'brew-cask:antigravity': 'Antigravity Desktop', 'agy': 'Antigravity CLI',
         'brew-cask:grok-build-app': 'Grok Build',
+        'brew-cask:t3-code@nightly': 'T3 Code Nightly',
         'github:skw398/scap': 'Scap', 'uv': 'uv', 'pnpm': 'pnpm',
     }
     short = name.split('/')[-1] if name.startswith('brew-cask:') and '/' in name else name.removeprefix('brew-cask:').removeprefix('brew:')
@@ -158,7 +159,9 @@ def outcome(result):
         return '↑', f"Update available: {result.get('installed', '?')} → {result.get('available', '?')}", '33'
     vendor = result.get('vendor_check', {})
     if vendor.get('state') in ('current', 'newer'):
-        return '✓', f"{'Current' if vendor['state'] == 'current' else 'Newer than stable'} ({vendor['installed']})", '32'
+        channel = vendor.get('release', {}).get('channel', 'stable')
+        status = 'Current' if vendor['state'] == 'current' else f'Newer than {channel}'
+        return '✓', f"{status} ({vendor['installed']})", '32'
     return '✓', 'Unchanged' if result.get('before') is not None else 'Check completed', '32'
 
 
@@ -1421,7 +1424,15 @@ def assess_vendor_release(key, release, app=None):
     if key == 'brew-cask:opera':
         installed = info['CFBundleVersion']
     pad = cask_token(key) in desktop_releases.SPARKLE_FEEDS
-    comparison = compare_numeric_versions(installed, available, pad=pad)
+    if key == 'brew-cask:t3-code@nightly':
+        updater = (app / 'Contents/Resources/app-update.yml').read_text()
+        if release.get('channel') != 'nightly' or re.findall(r'(?m)^channel:\s*(\S+)[ \t]*$', updater) != ['nightly']:
+            raise ValueError('T3 Code and its release feed must both use the Nightly channel')
+        local = desktop_releases.t3_nightly_version(installed)
+        target = desktop_releases.t3_nightly_version(available)
+        comparison = (local > target) - (local < target)
+    else:
+        comparison = compare_numeric_versions(installed, available, pad=pad)
     if release.get('build'):
         build_comparison = compare_numeric_versions(info['CFBundleVersion'], release['build'], pad=pad)
         if comparison and comparison != build_comparison:
@@ -1621,7 +1632,7 @@ def cask_update(key, check, log, command):
         except Exception as error:
             vendor_error = str(error)
             log.write(f'[{now()}] {key} vendor check unavailable: {error}\n')
-            if release is not None:
+            if release is not None or key == 'brew-cask:t3-code@nightly':
                 # Preserve unexpected channels, identities, and version formats.
                 return {'state': 'availability-unknown', 'vendor_check':
                         {'state': 'unverified', 'error': vendor_error, 'checked_at': now()}}

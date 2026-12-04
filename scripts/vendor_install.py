@@ -271,7 +271,7 @@ def install(app, receipts, artifact, assess, running, run):
     try:
         stage(artifact, candidate, run, app)
         if assess(candidate)['state'] != 'current':
-            raise ValueError('Staged app does not match the advertised stable release')
+            raise ValueError('Staged app does not match the advertised vendor release')
         verify_candidate(app, candidate, owner[2], run)
         if owner != ownership(receipts, app):
             raise RuntimeError('Mise ownership changed during the download')

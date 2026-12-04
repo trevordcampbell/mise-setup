@@ -332,6 +332,28 @@ class VendorReleaseTests(unittest.TestCase):
         self.write_app(self.key, self.release['version'], '8078.48')
         self.assertEqual(maintenance.assess_vendor_release(self.key, self.release)['state'], 'current')
 
+    def test_t3_nightly_orders_native_builds_and_preserves_other_channels(self):
+        key = 'brew-cask:t3-code@nightly'
+        version = '0.1.14-nightly.20261204.100'
+        release = dict(self.release, channel='nightly', version=version)
+        app = self.write_app(key, version, version)
+        updater = app / 'Contents/Resources/app-update.yml'
+        updater.parent.mkdir()
+        updater.write_text('channel: nightly\n')
+        for installed, state in [(version, 'current'), ('0.1.14-nightly.20261204.99', 'update-available'),
+                                 ('0.1.14-nightly.20261205.1', 'newer'), ('0.1.15-nightly.20261203.1', 'newer')]:
+            self.write_app(key, installed, installed)
+            self.assertEqual(maintenance.assess_vendor_release(key, release)['state'], state)
+        for channel, installed in [('latest', version), ('nightly', '0.1.14'), ('nightly', '0.1.14-preview.3')]:
+            updater.write_text(f'channel: {channel}\n')
+            self.write_app(key, installed, installed)
+            with patch.object(maintenance, 'vendor_release', return_value=release), patch.object(maintenance, 'native_cask_update') as native:
+                self.assertEqual(maintenance.cask_update(key, False, io.StringIO(), None)['state'], 'availability-unknown')
+                native.assert_not_called()
+        with patch.object(maintenance, 'vendor_release', side_effect=ValueError('Feed unavailable')), patch.object(maintenance, 'native_cask_update') as native:
+            self.assertEqual(maintenance.cask_update(key, False, io.StringIO(), None)['state'], 'availability-unknown')
+            native.assert_not_called()
+
     def test_current_and_newer_apps_never_trigger_native_replacement(self):
         for version, state in [('156.0.8078.48', 'current'), ('157.0.8000.1', 'newer')]:
             self.write_app(self.key, version, 'unrelated-build')

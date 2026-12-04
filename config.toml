@@ -69,7 +69,7 @@ osv-scanner = "latest"
 "brew-cask:chatgpt" = { version = "latest", adopt = true }
 "brew-cask:claude" = { version = "latest", adopt = true }
 "brew-cask:antigravity" = { version = "latest", adopt = true }
-"brew-cask:t3-code" = { version = "latest", adopt = true }
+"brew-cask:t3-code@nightly" = { version = "latest", adopt = true }
 "brew-cask:blender" = "latest"
 "brew-cask:zoom" = "latest"
 "brew-cask:font-poppins" = { version = "latest", adopt = true }
