@@ -20,7 +20,9 @@ class ReleaseTests(unittest.TestCase):
         def execute(args, **_):
             commands.append(Path(args[0]).name)
             if commands[-1] == 'curl':
-                args[args.index('-o') + 1].write_bytes(b'test')
+                self.assertNotIn('--location', args)
+                self.assertEqual(args[args.index('--max-filesize') + 1], '4')
+                args[args.index('--output') + 1].write_bytes(b'test')
         with patch.object(pymol, 'installed', return_value=('3.1.9', False)):
             with self.assertRaisesRegex(ValueError, 'architecture'):
                 pymol.verified_digest(release, execute)

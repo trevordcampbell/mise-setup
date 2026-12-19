@@ -12,8 +12,10 @@ import tomllib
 from urllib.parse import quote
 
 if __package__:
+    from . import app_download
     from .desktop_releases import fetch, numbers
 else:
+    import app_download
     from desktop_releases import fetch, numbers
 
 
@@ -72,9 +74,8 @@ def receipt(state, app):
 def verified_digest(release, run):
     with tempfile.TemporaryDirectory(prefix='mise-pymol-download-') as tmp:
         archive = Path(tmp) / 'PyMOL.dmg'
-        run(['/usr/bin/curl', '-qfsS', '--proto', '=https', '--retry', '2', '--max-time', '300',
-             '--max-filesize', str(release['size']), '-o', archive,
-             f"{release['url']}?generation={release['generation']}"], timeout=320)
+        url = f"{release['url']}?generation={release['generation']}"
+        app_download.download(url, archive, run, size=release['size'], follow=False)
         if archive.stat().st_size != release['size']:
             raise ValueError('Incomplete PyMOL installer')
         # Schrödinger publishes an MD5. Authenticate the signed app before computing

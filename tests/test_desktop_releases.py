@@ -180,6 +180,22 @@ class DesktopReleaseTests(unittest.TestCase):
                               'CFBundleShortVersionString': '141.0', 'CFBundleVersion': '141.0.6089.32'}))
             self.assertEqual(maintenance.assess_vendor_release('brew-cask:opera', latest)['state'], 'update-available')
 
+    def test_spotify_inspection_uses_the_update_budget_and_keeps_the_preview_short(self):
+        def run(args, *, timeout, progress):
+            self.assertEqual(timeout, 1800)
+            self.assertTrue(callable(progress))
+            self.assertEqual(args[args.index('--max-filesize') + 1], str(2**29))
+            self.assertIn('If-Match: "old"', args)
+            args[args.index('--dump-header') + 1].write_bytes(b'HTTP/2 200\r\nETag: "new"\r\n\r\n')
+
+        source = 'https://download.scdn.co/SpotifyARM64.dmg'
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            releases.spotify_version_from_image(source, '"old"', run)
+        with patch.object(releases.subprocess, 'run', side_effect=releases.subprocess.TimeoutExpired(['curl'], 180)) as preview:
+            with self.assertRaisesRegex(RuntimeError, '3-minute limit'):
+                releases.spotify_version_from_image(source, '"old"')
+            self.assertEqual(preview.call_args.kwargs['timeout'], 180)
+
     def test_spotify_only_reinspects_changed_installer_and_never_reuses_stale_version_on_failure(self):
         with tempfile.TemporaryDirectory() as d, patch.object(releases, 'urlopen') as head, patch.object(releases, 'spotify_version_from_image', return_value='1.3.11.2657') as inspect:
             path = Path(d)

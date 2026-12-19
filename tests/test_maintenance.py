@@ -224,6 +224,41 @@ class UpdateSafetyTests(unittest.TestCase):
 
 
 class DownloadProgressTests(unittest.TestCase):
+    def test_native_download_follows_only_the_childs_invocation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            invocations = cache / 'invocation-downloads'
+            for name in ['mine', 'other']:
+                folder = invocations / name / '.tmp1'
+                folder.mkdir(parents=True)
+                (invocations / (name + '.lock')).touch()
+                (folder / '.artifact.mise-part.json').write_text('{"total_size": 4096}')
+            other = invocations / 'other/.tmp1/.artifact.mise-part'
+            other.write_bytes(b'x' * 2048)
+            progress = maintenance.CaskDownloadProgress('brew-cask:claude', root=cache / 'system-brew/casks')
+            lock = invocations / 'mine.lock'
+            output = os.fsencode(f'p987\nn/elsewhere/unrelated.lock\nn{lock}\n')
+            with patch.object(maintenance.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output)) as lookup:
+                self.assertEqual(progress(987), '')
+                mine = invocations / 'mine/.tmp1/.artifact.mise-part'
+                mine.write_bytes(b'x' * 1024)
+                self.assertIn('25%', progress(987))
+                other.write_bytes(b'x' * 4096)
+                self.assertIn('25%', progress(987))
+                mine.unlink()
+                self.assertEqual(progress(987), '')
+                lookup.assert_called_once()
+                self.assertIn('987', lookup.call_args.args[0])
+
+    def test_missing_process_information_does_not_fail_the_update(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            (cache / 'invocation-downloads').mkdir()
+            (cache / 'invocation-downloads/another.lock').touch()
+            progress = maintenance.CaskDownloadProgress('brew-cask:opera', root=cache / 'system-brew/casks')
+            with patch.object(maintenance.subprocess, 'run', side_effect=OSError('unavailable')):
+                self.assertEqual(progress(987), '')
+
     def test_resumed_download_reports_bytes_and_stalls_without_discarding_data(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -241,6 +276,7 @@ class DownloadProgressTests(unittest.TestCase):
                 self.assertIn('75%', progress())
                 self.assertIn('KiB/s', progress())
                 clock.return_value = 15
+                partial.touch()
                 with self.assertRaisesRegex(RuntimeError, 'no progress for 10s'):
                     progress()
                 self.assertEqual(partial.stat().st_size, 3072)
@@ -272,6 +308,17 @@ class DownloadProgressTests(unittest.TestCase):
                     maintenance.run([sys.executable, '-c', parent], io.StringIO(), timeout=0.3, console=console)
                 time.sleep(1.2)
                 self.assertFalse(marker.exists(), 'Updater child continued after timeout')
+
+    def test_native_deadline_keeps_the_command_in_the_log(self):
+        log = io.StringIO()
+        progress = maintenance.CaskDownloadProgress('brew-cask:claude')
+        with patch.object(maintenance.selectors.DefaultSelector, 'select',
+                          side_effect=subprocess.TimeoutExpired(['ignored'], 1800)):
+            with self.assertRaisesRegex(RuntimeError, '30-minute limit') as error:
+                maintenance.run([sys.executable, '-c', 'import time; time.sleep(5)'], log,
+                                timeout=1800, progress=progress)
+        self.assertIn('time.sleep', log.getvalue())
+        self.assertNotIn('time.sleep', str(error.exception))
 
     def test_quiet_interrupt_also_stops_process_group(self):
         real_popen = maintenance.subprocess.Popen
@@ -850,6 +897,16 @@ class MaintenanceOutputTests(unittest.TestCase):
                     log.write('mise already up to date\n')
         with redirect_stdout(self.stdout), redirect_stderr(self.stderr), patch.object(maintenance, 'snapshot', return_value={'test': maintenance.entity('test', '1.0')}), patch.object(maintenance, 'run', side_effect=command, return_value=None), patch.object(maintenance, 'marktext', return_value={'state': 'current', 'installed': '0.21.2'}), patch.object(maintenance, 'cask_apps', return_value=[Path('/Applications/Google Chrome.app')]), patch.object(maintenance, 'is_running', return_value=running):
             return maintenance.main(args)
+
+    def test_saved_download_timeout_stays_compact_without_changing_json(self):
+        error = str(subprocess.TimeoutExpired(['/usr/bin/curl', '--output', '/tmp/release.zip'], 330))
+        result = {'state': 'failed', 'error': error}
+        report = {'state': 'failed', 'results': {'brew-cask:postman': result}}
+        with redirect_stdout(self.stdout):
+            maintenance.Console().summary(report)
+        self.assertIn('Postman: Download timed out after 330s', self.stdout.getvalue())
+        self.assertNotIn('/tmp/release.zip', self.stdout.getvalue())
+        self.assertEqual(result['error'], error)
 
     def test_progress_is_visible_before_commands_start_and_failures_continue(self):
         calls = []

@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 
 
 if __package__:
-    from . import staged_archive
+    from . import app_download, staged_archive
 else:
+    import app_download
     import staged_archive
 
 
@@ -157,15 +158,13 @@ def stage(artifact, target, run, installed):
         raise ValueError('Unsupported vendor archive verification method')
     with tempfile.TemporaryDirectory(prefix='mise-vendor-download-') as tmp:
         archive = Path(tmp) / ('release' + suffix)
-        headers = []
+        etag = None
         if installed.name == 'Spotify.app' and algorithm == 'isolated-app':
             etag = artifact.get('etag', '')
             if not re.fullmatch(r'"[a-zA-Z0-9._-]+"', etag):
                 raise ValueError('Missing Spotify installer ETag')
-            headers = ['--header', 'If-Match: ' + etag, '--dump-header', Path(tmp) / 'headers']
-        run(['/usr/bin/curl', '-qfsSL', *headers, '--proto', '=https', '--proto-redir', '=https', '--retry', '2',
-             '--connect-timeout', '15', '--max-time', '300', '--max-filesize', str(artifact.get('size', 2**31)), '--output', archive, url], timeout=330)
-        if headers and staged_archive.response_etag(Path(tmp) / 'headers') != etag:
+        headers = app_download.download(url, archive, run, size=artifact.get('size'), etag=etag)
+        if etag and staged_archive.response_etag(headers) != etag:
             raise ValueError('Spotify installer changed since the vendor check')
         if artifact.get('size') and archive.stat().st_size != artifact['size']:
             raise ValueError('Downloaded archive size disagrees with the release manifest')

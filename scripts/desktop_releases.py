@@ -16,9 +16,10 @@ import xml.etree.ElementTree as ET
 
 
 if __package__:
-    from . import staged_archive
+    from . import app_download, staged_archive
     from .github_public import github_json
 else:
+    import app_download
     import staged_archive
     from github_public import github_json
 
@@ -324,14 +325,17 @@ def opera_release():
     raise ValueError('Could not identify a recent stable Opera release with a macOS installer')
 
 
-def spotify_version_from_image(source, etag):
+def spotify_version_from_image(source, etag, run=None):
     # The vendor publishes an unversioned disk image. Inspect its plist without launching the app.
     with tempfile.TemporaryDirectory() as directory:
         image = Path(directory) / 'spotify.dmg'
-        headers = Path(directory) / 'response-headers'
-        subprocess.run(['/usr/bin/curl', '-qfsSL', '--proto', '=https', '--proto-redir', '=https',
-                        '--max-time', '180', '--max-filesize', '536870912', '--header', f'If-Match: {etag}',
-                        '--dump-header', str(headers), '--output', str(image), source], check=True, timeout=185, capture_output=True)
+
+        def preview(args, *, timeout, progress):
+            subprocess.run(args, check=True, timeout=timeout, capture_output=True, stdin=subprocess.DEVNULL)
+
+        # Standalone release lookups and previews have a shorter budget.
+        timeout = app_download.DOWNLOAD_TIMEOUT if run else 180
+        headers = app_download.download(source, image, run or preview, max_size=2**29, etag=etag, timeout=timeout)
         if staged_archive.response_etag(headers) != etag:
             raise ValueError('Spotify installer changed during the release check')
         output = Path(directory) / 'contents'
@@ -341,7 +345,7 @@ def spotify_version_from_image(source, etag):
         return staged_archive.spotify(image, output, inspect, plist_only=True)
 
 
-def spotify_release(arch, state, write):
+def spotify_release(arch, state, write, run=None):
     suffix = 'ARM64' if arch == 'arm64' else ''
     source = f'https://download.scdn.co/Spotify{suffix}.dmg'
     with urlopen(request(source, 'HEAD'), timeout=15) as response:
@@ -357,7 +361,7 @@ def spotify_release(arch, state, write):
     if isinstance(cached, dict) and cached.get('etag') == etag and isinstance(cached.get('version'), str):
         if re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', cached['version']):
             return release(source, cached['version'], etag=etag, artifact=artifact)
-    result = release(source, spotify_version_from_image(source, etag), etag=etag, artifact=artifact)
+    result = release(source, spotify_version_from_image(source, etag, run), etag=etag, artifact=artifact)
     write(path, json.dumps(result) + '\n')
     return result
 
@@ -382,7 +386,7 @@ def blender_release(arch):
     raise ValueError('No stable Blender macOS release for this architecture')
 
 
-def latest(name, state, write):
+def latest(name, state, write, *, run=None):
     arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64'}.get(platform.machine())
     if not arch:
         raise ValueError('Unsupported Mac architecture')
@@ -401,7 +405,7 @@ def latest(name, state, write):
     if name == 'opera':
         return opera_release()
     if name == 'spotify':
-        return spotify_release(arch, state, write)
+        return spotify_release(arch, state, write, run)
     if name == 'postman':
         target = 'osx_arm64' if arch == 'arm64' else 'osx64'
         source = f'https://dl.pstmn.io/api/version/latest?platform={target}&channel=stable'

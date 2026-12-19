@@ -28,10 +28,10 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
+    from . import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
     from .github_public import github_json
 else:
-    import dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
+    import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
     from github_public import github_json
 
 HOME = Path.home()
@@ -128,10 +128,20 @@ def format_change(change, *, planned=False):
     return f'{name}: {old} → {new}'
 
 
+def failure_detail(result):
+    message = result.get('error', 'Failed')
+    # Older saved reports contain the full curl argv, including the temporary path.
+    if message.startswith("Command '['/usr/bin/curl', "):
+        timeout = re.search(r"timed out after ([0-9.]+) seconds$", message)
+        if timeout:
+            return f'Download timed out after {timeout[1]}s. Retry maintenance.'
+    return message
+
+
 def outcome(result):
     state = result['state']
     if state in ('failed', 'interrupted'):
-        return '✗', result.get('error', 'Failed'), '31'
+        return '✗', failure_detail(result), '31'
     if 'match_count' in result:
         return '·', plural(result['match_count'], 'dependency match', 'dependency matches'), '33' if result['match_count'] else '32'
     if state in ('clear', 'advisories'):
@@ -296,7 +306,7 @@ class Console:
             self_updating = state == 'self-updating' or (state in ('checked', 'deferred-running-app') and not stage_plans
                             and not vendor and 'installed app is running and updates itself' in messages)
             if state in ('failed', 'interrupted'):
-                failures.append(f"{title}: {result.get('error', 'Failed')}")
+                failures.append(f"{title}: {failure_detail(result)}")
             elif self_updating:
                 if self.verbose:
                     notes.append(f'{title} uses its own updater while open.')
@@ -426,20 +436,42 @@ class Console:
 
 
 class CaskDownloadProgress:
-    """Observe native resumable downloads; never modify Mise's cache or receipts."""
-    def __init__(self, key, *, root=None, idle_timeout=120):
+    """Observe native downloads in the per-invocation or legacy cask cache."""
+    def __init__(self, key, *, root=None, idle_timeout=app_download.IDLE_TIMEOUT):
         self.root = root or HOME / 'Library/Caches/mise/system-brew/casks'
+        self.invocations = self.root.parent.parent / 'invocation-downloads'
+        self.invocation = None
+        self.next_lookup = 0
         self.pattern = '.' + cask_token(key) + '-*.mise-part'
         self.idle_timeout = idle_timeout
         self.previous = self.files()
         self.active = None
         self.last_activity = time.monotonic()
-        self.sample = None
-        self.speed = ''
+        self.meter = app_download.TransferMeter()
+
+    def find_invocation(self, pid, stamp):
+        # Newer Mise versions use a generic filename, even for simultaneous
+        # downloads. Only follow the workspace whose lock this child has open.
+        if self.invocation or stamp < self.next_lookup or not any(self.invocations.glob('*.lock')):
+            return
+        self.next_lookup = stamp + 2
+        try:
+            opened = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-p', str(pid), '-Fn'],
+                                    capture_output=True, timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            return  # Optional telemetry must never block an install.
+        for line in opened.stdout.splitlines():
+            if line.startswith(b'n') and line.endswith(b'.lock'):
+                lock = Path(os.fsdecode(line[1:]))
+                if lock.parent == self.invocations:
+                    self.invocation = lock.with_suffix('')
+                    return
 
     def files(self):
         records = {}
-        for path in self.root.glob(self.pattern):
+        paths = (self.invocation.glob('*/.artifact.mise-part') if self.invocation
+                 else self.root.glob(self.pattern))
+        for path in paths:
             try:
                 stat = path.stat()
                 records[path] = (stat.st_size, stat.st_mtime_ns)
@@ -447,34 +479,32 @@ class CaskDownloadProgress:
                 pass  # Native finalization can rename a file between glob and stat.
         return records
 
-    def __call__(self):
-        current, stamp = self.files(), time.monotonic()
-        changed = [p for p, stat in current.items() if self.previous.get(p) != stat]
+    def __call__(self, pid=None):
+        stamp = time.monotonic()
+        if pid:
+            self.find_invocation(pid, stamp)
+        current = self.files()
+        changed = [p for p, (size, _) in current.items()
+                   if p not in self.previous or size != self.previous[p][0]]
         self.previous = current
         if changed:
-            self.active = max(changed, key=lambda p: current[p][1])
+            active = max(changed, key=lambda p: current[p][1])
+            if self.active != active:
+                self.meter = app_download.TransferMeter()
+            self.active = active
             self.last_activity = stamp
         if self.active not in current:
-            self.sample, self.active, self.speed = None, None, ''
+            self.active = None
             return ''
         size = current[self.active][0]
         if stamp - self.last_activity >= self.idle_timeout:
-            raise RuntimeError(f'Download made no progress for {self.idle_timeout}s; stopped updater. '
-                               'Partial download retained by Mise; retry maintenance later.')
-        if self.sample is None or size < self.sample[1]:
-            self.sample, self.speed = (stamp, size), ''
-        elif stamp - self.sample[0] >= 2:
-            rate = (size - self.sample[1]) / (stamp - self.sample[0]) / 1024
-            self.speed = f' · {rate:.0f} KiB/s'
-            self.sample = (stamp, size)
+            raise RuntimeError(f'Download made no progress for {self.idle_timeout}s after '
+                               f'{size / 1048576:.1f} MiB. Check the connection and retry maintenance.')
         try:
             total = json.loads(Path(str(self.active) + '.json').read_text())['total_size']
-            if not isinstance(total, int) or total <= 0 or size > total:
-                raise ValueError('Unknown download size')
-            amount = f'{size / total:.0%} ({size / 1048576:.1f}/{total / 1048576:.1f} MiB)'
         except (OSError, ValueError, KeyError, TypeError):
-            amount = f'{size / 1048576:.1f} MiB'
-        return f'Downloading {amount}{self.speed}'
+            total = None
+        return self.meter.detail(size, total, stamp)
 
 
 def command_failure(command, code, tail):
@@ -524,7 +554,7 @@ def run(args, log, timeout=3600, console=None, env=None, progress=None):
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while selector.get_map():
                     if progress:
-                        detail = progress()
+                        detail = progress(process.pid)
                         if console:
                             console.detail = detail
                         if detail and time.monotonic() - progress_logged >= 5:
@@ -548,7 +578,7 @@ def run(args, log, timeout=3600, console=None, env=None, progress=None):
                             console.stderr.flush()
                 remaining = deadline - time.monotonic()
                 returncode = process.wait(timeout=max(remaining, 0))
-        except BaseException:
+        except BaseException as error:
             # A timed-out or interrupted command must not continue updating
             # in the background, including children holding the output pipe.
             try:
@@ -556,6 +586,9 @@ def run(args, log, timeout=3600, console=None, env=None, progress=None):
             except ProcessLookupError:
                 pass
             process.wait()
+            if isinstance(error, subprocess.TimeoutExpired) and isinstance(progress, CaskDownloadProgress):
+                raise RuntimeError(f'Mise app update reached the {timeout / 60:g}-minute limit. '
+                                   'See the detailed log for the last step.') from error
             raise
     if returncode:
         raise RuntimeError(command_failure(command, returncode, output_tail))
@@ -1313,10 +1346,10 @@ def compare_numeric_versions(installed, available, *, pad=False):
     return (old > new) - (old < new)
 
 
-def vendor_release(key):
+def vendor_release(key, *, run=None):
     name = cask_token(key)
     if name in desktop_releases.APPS:
-        return desktop_releases.latest(name, STATE, atomic_write)
+        return desktop_releases.latest(name, STATE, atomic_write, run=run)
     arm = platform.machine() in ('arm64', 'aarch64')
     if key == 'brew-cask:antigravity':
         arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64'}.get(platform.machine())
@@ -1619,10 +1652,14 @@ def cask_update(key, check, log, command):
         return orbstack_update(key, check, log, command)
     if key == 'brew-cask:grok-build-app':
         check_grok_build_target(APPLICATIONS / VENDOR_APPS[key][0])
+
+    def run_installer(args, **options):
+        return command(args, log, **options)
+
     release, vendor_error, verified = None, None, None
     if key in VENDOR_APPS:
         try:
-            release = vendor_release(key)
+            release = vendor_release(key, run=None if check else run_installer)
             app = APPLICATIONS / VENDOR_APPS[key][0]
             if app.exists():
                 assessment = assess_vendor_release(key, release, app)
@@ -1669,8 +1706,7 @@ def cask_update(key, check, log, command):
                     return result
                 if release.get('artifact') and native_finished and assessment['installed']:
                     outcome = vendor_install.install(app, PREFIX / 'Caskroom' / cask_token(key),
-                        release['artifact'], partial(assess_vendor_release, key, release), is_running,
-                        lambda args, **kw: command(args, log, **kw))
+                        release['artifact'], partial(assess_vendor_release, key, release), is_running, run_installer)
                     result.update(outcome)
                     if result['state'] in ('current', 'newer', 'updated'):
                         result.pop('plans', None)
@@ -1711,10 +1747,10 @@ def native_cask_update(key, check, log, command):
             result['state'] = 'checked'
         return result
     command([MISE, 'bootstrap', 'packages', 'apply', key, '-y'], log,
-            timeout=1800, progress=CaskDownloadProgress(key))
+            timeout=app_download.DOWNLOAD_TIMEOUT, progress=CaskDownloadProgress(key))
     start = log.tell()
     command([MISE, 'bootstrap', 'packages', 'upgrade', key, '-y'], log,
-            timeout=1800, progress=CaskDownloadProgress(key))
+            timeout=app_download.DOWNLOAD_TIMEOUT, progress=CaskDownloadProgress(key))
     log.flush(); log.seek(start); text = log.read(); log.seek(0, 2)
     return cask_result(text, False, applied_cask=cask_token(key))
 

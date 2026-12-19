@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts import desktop_releases as feeds, vendor_install as vendor
+from scripts import app_download, desktop_releases as feeds, vendor_install as vendor
 
 
 class VendorInstallTests(unittest.TestCase):
@@ -87,6 +87,69 @@ class VendorInstallTests(unittest.TestCase):
             self.install(assess=assess)
         self.assertEqual(self.assess(self.app)['installed'], '1')
         self.assertFalse(list(self.root.glob('.mise-vendor-*')))
+
+    def test_slow_transfer_survives_old_deadlines_and_still_requires_verification(self):
+        def run(args, *, timeout, progress):
+            self.assertEqual(timeout, 1800)
+            self.assertNotIn('--max-time', args)
+            self.assertEqual(args[args.index('--retry') + 1], '2')
+            self.assertEqual(args[args.index('--retry-max-time') + 1], '90')
+            self.assertEqual(args[args.index('--proto') + 1], '=https')
+            self.assertEqual(args[args.index('--proto-redir') + 1], '=https')
+            self.assertEqual(args[args.index('--max-filesize') + 1], str(2**31))
+            args[args.index('--dump-header') + 1].write_bytes(
+                b'HTTP/2 302\r\ncontent-length: 7\r\n\r\nHTTP/2 200\r\ncontent-length: 8192\r\n\r\n')
+            archive = args[args.index('--output') + 1]
+            for tick in range(1, 9):
+                clock.return_value = tick * 90
+                archive.write_bytes(b'a' * (tick * 1024))
+                detail = progress()
+                if tick == 4:
+                    self.assertIn('50%', detail)
+                    self.assertIn('KiB/s', detail)
+            self.assertIn('100%', detail)
+
+        with patch.object(app_download.time, 'monotonic', return_value=0) as clock:
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                vendor.stage(self.artifact, self.root / 'stage', run, self.app)
+
+    def test_idle_timeout_counts_from_start_or_last_growth_even_after_a_touch(self):
+        for write in (False, True):
+            with self.subTest(write=write), patch.object(app_download.time, 'monotonic', return_value=0) as clock:
+                archive = self.root / f'file-{write}'
+                progress = app_download.InstallerProgress(archive, self.root / 'headers', None)
+                clock.return_value = 90
+                if write:
+                    archive.write_bytes(b'a')
+                self.assertNotIn('%', progress())
+                clock.return_value = 209 if write else 119
+                archive.touch()
+                progress()
+                clock.return_value += 1
+                with self.assertRaisesRegex(RuntimeError, 'stalled for 120s'):
+                    progress()
+
+    def test_total_timeout_reports_bytes_and_removes_temporary_installer(self):
+        def run(args, *, timeout, progress):
+            nonlocal archive
+            archive = args[args.index('--output') + 1]
+            archive.write_bytes(b'x' * 1048576)
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        archive = None
+        with self.assertRaisesRegex(RuntimeError, '30-minute limit after 1.0 MiB') as exc:
+            vendor.stage(self.artifact, self.root / 'stage', run, self.app)
+        self.assertNotIn(self.artifact['url'], str(exc.exception))
+        self.assertFalse(archive.parent.exists())
+
+    def test_spotify_download_remains_bound_to_checked_etag(self):
+        def run(args, *, timeout, progress):
+            self.assertIn('If-Match: "checked"', args)
+            args[args.index('--dump-header') + 1].write_bytes(b'HTTP/2 200\r\nETag: "changed"\r\n\r\n')
+        artifact = {'url': 'https://download.scdn.co/SpotifyARM64.dmg',
+                    'algorithm': 'isolated-app', 'etag': '"checked"'}
+        with self.assertRaisesRegex(ValueError, 'installer changed'):
+            vendor.stage(artifact, self.root / 'stage', run, self.root / 'Spotify.app')
 
     def test_signed_image_must_pass_installed_team_requirement_before_mounting(self):
         run = Mock()
