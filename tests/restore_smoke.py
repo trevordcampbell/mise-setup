@@ -39,7 +39,7 @@ def smoke(mise):
              'commit', '-qm', 'Disposable restore fixture'], env)
         plan = run([mise, 'bootstrap', '--dry-run', '--yes'], dict(env, **api))
         plan_text = plan.stdout + plan.stderr
-        for expected in ('mise-maintenance', 'shell:completions', 'fonts:sync'):
+        for expected in ('mise-maintenance', 'shell:completions', 'fonts:sync', '--backplane'):
             if expected not in plan_text:
                 raise RuntimeError(f'{expected} missing from the restore plan:\n{plan_text}')
         if (home / '.zshrc').exists() or (home / 'Library/LaunchAgents/dev.mise.mise-maintenance.plist').exists():

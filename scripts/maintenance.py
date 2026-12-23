@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update this Mac's global mise tools, packages, and official MarkText release."""
+"""Update this Mac's global Mise tools, packages and desktop apps."""
 import argparse
 import codecs
 from datetime import datetime, timezone, timedelta
@@ -28,10 +28,10 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
+    from . import app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
 else:
-    import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
+    import app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
 
 HOME = Path.home()
@@ -87,7 +87,7 @@ def label(name):
         'shell-repositories': 'Configuration and shell repositories',
         'shell-doctor': 'Shell startup', 'bootstrap-drift': 'Configuration', 'cache': 'Mise cache',
         'shell-completions': 'Shell completions', 'variable-fonts': 'Variable fonts and dotfiles',
-        'marktext': 'MarkText', 'pymol': 'PyMOL', 'brew': 'Native packages', 'setup': 'Declared setup',
+        'marktext': 'MarkText', 'pymol': 'PyMOL', 'backplane': 'Backplane', 'brew': 'Native packages', 'setup': 'Declared setup',
         'visual-studio-code': 'Visual Studio Code', 'google-chrome': 'Google Chrome',
         'github': 'GitHub Desktop', 'iterm2': 'iTerm2', '7zip': '7-Zip', 'orbstack': 'OrbStack',
         'chatgpt': 'ChatGPT', 'codexbar': 'CodexBar', 'daisydisk': 'DaisyDisk',
@@ -994,6 +994,9 @@ def snapshot(name):
         if not result:
             raise RuntimeError('No installed variable fonts could be inspected')
         return result
+    if name == 'backplane':
+        version = backplane_release.installed(HOME)
+        return {str(HOME / 'Applications/Backplane.app'): entity('Backplane', version)} if version else {}
     if name == 'pymol':
         app = APPLICATIONS / pymol_release.BUNDLE
         version, native = pymol_release.installed(app)
@@ -1192,6 +1195,8 @@ def inventory():
     stages = ['mise', 'tools', 'brew', 'shell-repositories', 'shell-completions', 'variable-fonts', 'marktext']
     if config.get('vars', {}).get('pymol_native'):
         stages.append('pymol')
+    if config.get('vars', {}).get('backplane_native'):
+        stages.append('backplane')
     if 'rust' in config.get('tools', {}):
         stages.append('rustup')
     stages += [key for key in config.get('bootstrap', {}).get('packages', {}) if key.startswith('brew-cask:')]
@@ -2361,6 +2366,7 @@ def main(argv=None):
     parser.add_argument('--history', action='store_true', help='Show bounded local report history')
     parser.add_argument('--limit', type=int, default=10, choices=range(1, 61), metavar='1..60')
     parser.add_argument('--marktext', action='store_true', help='Resolve and apply MarkText for bootstrap')
+    parser.add_argument('--backplane', action='store_true', help='Bootstrap Backplane and check its stable release')
     parser.add_argument('--pymol', action='store_true', help='Resolve and apply native PyMOL for bootstrap')
     parser.add_argument('--zoom', action='store_true', help='Authorize the Zoom package in a terminal when the app is closed')
     parser.add_argument('--review', metavar='ID')
@@ -2414,9 +2420,12 @@ def main(argv=None):
             console.summary(skip)
             return os.EX_TEMPFAIL
         LOG.parent.mkdir(parents=True, exist_ok=True)
-        if args.pymol:
+        if args.pymol or args.backplane:
             with LOG.open('a+', buffering=1) as log:
-                result = pymol(args.check, log, console)
+                if args.backplane:
+                    result = backplane_release.maintain(HOME, args.check, partial(command, log=log))
+                else:
+                    result = pymol(args.check, log, console)
             console.say(json.dumps(result, indent=2), force=True)
             return 0
         if args.zoom:
@@ -2529,7 +2538,7 @@ def main(argv=None):
                 # Native packages use their guarded per-package stages below.
                 # Reloading our own LaunchAgent would interrupt this process.
                 # Dotfiles (including their font hook) have a dedicated stage.
-                # Apply the final MarkText and completion hooks after upgrading tools.
+                # Run desktop app and completion hooks after upgrading tools.
                 skip = 'packages,dotfiles'
                 if args.scheduled:
                     skip += ',macos-launchd-agents'
@@ -2560,9 +2569,12 @@ def main(argv=None):
             else:
                 step('variable-fonts', lambda: command([MISE, 'bootstrap', '--only', 'dotfiles', '--skip-dirty', '-y'], log, timeout=300))
             step('marktext', lambda: marktext(args.check, log, console=console))
-            if tomllib.loads(CONFIG.read_text()).get('vars', {}).get('pymol_native'):
+            manifest = tomllib.loads(CONFIG.read_text())
+            if manifest.get('vars', {}).get('pymol_native'):
                 step('pymol', lambda: pymol(args.check, log, console))
-            packages = tomllib.loads(CONFIG.read_text())['bootstrap']['packages']
+            if manifest.get('vars', {}).get('backplane_native'):
+                step('backplane', lambda: backplane_release.maintain(HOME, args.check, partial(command, log=log)))
+            packages = manifest['bootstrap']['packages']
             for key in packages:
                 if key.startswith('macos-app:') and key != 'macos-app:marktext':
                     def unsupported_app():

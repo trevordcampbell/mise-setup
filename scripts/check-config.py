@@ -28,6 +28,8 @@ assert config['vars']['marktext_artifact'] == 'MarkText.app'
 hooks = config['bootstrap']['hooks']
 assert '--marktext' in hooks['final'], 'Fresh restore must resolve MarkText'
 assert config['vars']['pymol_native'] and '--pymol' in hooks['final'], 'Fresh restore must resolve native PyMOL'
+assert config['vars']['backplane_native'] and '--backplane' in hooks['final']
+assert 'node' in config['tools'] and (root / 'scripts/backplane_release.py').is_file()
 assert 'shell:completions' in hooks['final']
 assert 'shell:doctor' in config['tasks']
 assert (root / 'dotfiles/paths.zsh').is_file()
