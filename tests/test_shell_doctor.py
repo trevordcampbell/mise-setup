@@ -19,6 +19,8 @@ class ShellDoctorTests(unittest.TestCase):
         self.home = Path(temp.name)
 
     def test_quiet_shell_and_queued_input(self):
+        # An entirely blank home invokes the Debian/Ubuntu new-user wizard.
+        (self.home / '.zshrc').touch()
         for mode in ('-dlic', '-dic'):
             doctor.terminal(self.home, mode, doctor.READY)
         for mode in ('-dli', '-di'):
