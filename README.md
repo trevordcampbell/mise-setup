@@ -40,6 +40,12 @@ The optional terminal tools `cmatrix`, GNU `gzip`, `tree`, and `wget`, the disab
 
 Reference: [uv Python discovery and preferences](https://docs.astral.sh/uv/concepts/python-versions/).
 
+## Editor setup for development containers
+
+Mise merges the single `dotfiles.repository` key from [devcontainers.json](dotfiles/devcontainers.json) into the Grok Build and VS Code user profiles. Grok Build uses the historical profile directory on disk. Both editors point to [dotfiles-devcontainer](https://github.com/trevordcampbell/dotfiles-devcontainer). JSONC merging preserves unrelated preferences and comments. Keep whole editor profiles, synced state and tokens outside this repository.
+
+The setting selects the repository for future container setup. It does not switch an existing container's checkout, start a container, or change volumes. The Mac can check both profile settings with `mise dotfiles status`.
+
 ## Shell setup
 
 Open a new terminal after a shell update. Run `mise run shell:doctor` to test the installed links, login shims, interactive Mise activation, completions, PATH, aliases and fzf bindings. It queues input before the first prompt in real login and non-login terminals. Both maintenance modes and the scheduled update run the shorter startup checks. `mise run shell:update` runs the full doctor after refreshing repositories and completions.
@@ -201,6 +207,12 @@ mise run maintenance:dependencies --json                 # Full saved inventory 
 `--tool` accepts a Mise ID, display name or unique prefix. Add `--json` to export the selected tool’s record. A match counts one advisory group for a package version in one owning tool. Multiple copies and aliases count once. The advisory score describes the dependency. Exposure depends on how the tool uses it. Maintenance picks up fixes through eligible releases of the owning tool. Preview results include `results.dependency-audit`, and scanner failures appear alongside independent checks.
 
 Run `mise -C "$HOME" bootstrap status --missing` to see which declared resources differ from the machine. The exit status is nonzero when there is drift. Use `mise run maintenance:check` to preview available version updates.
+
+## Configuration drift and cache retention
+
+`maintenance:health` and `maintenance:check` compare the machine with the global manifest using [bootstrap status](https://mise.jdx.dev/bootstrap.html) and the [bootstrap plan](https://mise.jdx.dev/cli/bootstrap/plan.html). The report includes the scope and date of the last recorded apply. Hook actions that always run are excluded from drift. A dirty repository needs review before an update can fast-forward it. Health reports a nonzero status when attention is needed. The preview reports differences without applying them. Look under `checks.bootstrap-drift` or `results.bootstrap-drift` in JSON.
+
+Mise uses a 14-day last-access threshold for its [download and metadata cache](https://mise.jdx.dev/cli/cache/prune.html). Preview the eligible files with `mise cache prune --dry-run`. Manual and scheduled maintenance updates run native cache pruning. The preview runs it with `--dry-run`. The `results.cache` record separates older installers from the most recently downloaded copy per app, using file modification times. Even that newest download can age out. Installed apps, settings and installed tool versions are separate from the cache. The reported cache size is the size of selected files. Free space on APFS can change by a different amount.
 
 ## Save configuration changes
 

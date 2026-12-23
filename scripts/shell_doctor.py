@@ -52,7 +52,7 @@ LOGIN = r'''
 def check_files(home):
     config = tomllib.loads((ROOT / 'config.toml').read_text())
     for name, entry in config['dotfiles'].items():
-        if entry['mode'] != 'symlink':
+        if entry.get('mode') != 'symlink':
             continue
         link = home / name.removeprefix('~/')
         expected = ROOT / entry['source'].removeprefix('~/.config/mise/')

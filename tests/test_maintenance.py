@@ -862,6 +862,12 @@ class MaintenanceOutputTests(unittest.TestCase):
         self.state = root / 'state'
         self.settings = patch.multiple(maintenance, CONFIG=config, STATE=self.state, LOG=root / 'maintenance.log')
         self.settings.start()
+        self.bootstrap_check = patch.object(maintenance.machine_checks, 'bootstrap', return_value={
+            'state': 'healthy', 'detail': 'No configuration drift', 'differences': {}})
+        self.cache_check = patch.object(maintenance.machine_checks, 'cache', side_effect=lambda *a: {
+            'state': 'checked' if a[-1] else 'success', 'files': 0, 'dry_run': a[-1]})
+        self.bootstrap_check.start()
+        self.cache_check.start()
         self.inventory_patch = patch.object(maintenance, 'inventory', return_value=({}, {}))
         self.inventory_patch.start()
         self.vendor_patch = patch.dict(maintenance.VENDOR_APPS, {}, clear=True)
@@ -879,6 +885,8 @@ class MaintenanceOutputTests(unittest.TestCase):
         self.audit.stop()
         self.vendor_patch.stop()
         self.inventory_patch.stop()
+        self.cache_check.stop()
+        self.bootstrap_check.stop()
         self.settings.stop()
         self.temp.cleanup()
 
@@ -983,13 +991,17 @@ class MaintenanceOutputTests(unittest.TestCase):
 
     def test_check_runs_quick_shell_diagnostics(self):
         self.assertEqual(self.invoke(['--check', '--json']), 0)
-        self.assertEqual(json.loads(self.stdout.getvalue())['results']['shell-doctor']['state'], 'checked')
+        results = json.loads(self.stdout.getvalue())['results']
+        self.assertEqual(results['shell-doctor']['state'], 'checked')
+        self.assertTrue(results['cache']['dry_run'])
+        self.assertEqual(results['bootstrap-drift']['state'], 'healthy')
 
     def test_json_stdout_is_exactly_the_saved_report(self):
         self.assertEqual(self.invoke(['--json']), 0)
         report = json.loads(self.stdout.getvalue())
         self.assertEqual(report, json.loads((self.state / 'last-run.json').read_text()))
         self.assertEqual(report['results']['shell-doctor']['state'], 'success')
+        self.assertFalse(report['results']['cache']['dry_run'])
         self.assertEqual(report['state'], 'success')
         self.assertEqual(self.stderr.getvalue(), '')
         self.assertIn('log', report)

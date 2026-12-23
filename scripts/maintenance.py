@@ -28,10 +28,10 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
+    from . import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
 else:
-    import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release
+    import app_download, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
 
 HOME = Path.home()
@@ -85,7 +85,7 @@ def label(name):
     labels = {
         'mise': 'Mise', 'tools': 'Global tools', 'rustup': 'Rustup',
         'shell-repositories': 'Configuration and shell repositories',
-        'shell-doctor': 'Shell startup',
+        'shell-doctor': 'Shell startup', 'bootstrap-drift': 'Configuration', 'cache': 'Mise cache',
         'shell-completions': 'Shell completions', 'variable-fonts': 'Variable fonts and dotfiles',
         'marktext': 'MarkText', 'pymol': 'PyMOL', 'brew': 'Native packages', 'setup': 'Declared setup',
         'visual-studio-code': 'Visual Studio Code', 'google-chrome': 'Google Chrome',
@@ -143,6 +143,10 @@ def outcome(result):
     state = result['state']
     if state in ('failed', 'interrupted'):
         return '✗', failure_detail(result), '31'
+    if state == 'warning':
+        return '!', result['detail'], '33'
+    if state in ('healthy', 'success', 'checked') and result.get('detail'):
+        return '✓', result['detail'], '32'
     if 'match_count' in result:
         return '·', plural(result['match_count'], 'dependency match', 'dependency matches'), '33' if result['match_count'] else '32'
     if state in ('clear', 'advisories'):
@@ -368,12 +372,14 @@ class Console:
         if elapsed is None and report.get('finished_at') and report.get('started_at'):
             elapsed = (datetime.fromisoformat(report['finished_at']) - datetime.fromisoformat(report['started_at'])).total_seconds()
         changes = report.get('changes', [])
+        drift = results.get('bootstrap-drift', {})
+        cache = results.get('cache', {})
         title = 'Update preview' if preview else 'Maintenance'
         if report['state'] == 'interrupted':
             title, color = title + ' interrupted', '31'
         elif failures or report['state'] == 'failed':
             title, color = title + ' finished with errors', '31'
-        elif security or affected or limits or coverage or waiting:
+        elif security or affected or limits or coverage or waiting or drift.get('differences'):
             title, color = title + ' complete', '36'
         else:
             title, color = title + ' complete', '32'
@@ -390,11 +396,15 @@ class Console:
             self.say('This older report did not record installed changes.')
         elif preview:
             self.say('Preview only. No updates applied.')
-        elif not changes:
+        elif not changes and not cache.get('files'):
             incomplete = failures or report.get('inventory_errors_before') or report.get('inventory_errors_after') or any(
                 r.get('observation_errors') for r in results.values())
             self.say('No changes verified.' if incomplete else 'No changes this run.')
         self.section('Failed', failures, '31')
+        if drift.get('detail'):
+            self.line('Configuration  ' + drift['detail'], color='33' if drift.get('differences') else '2')
+        if cache.get('detail') and (cache.get('files') or self.verbose):
+            self.line('Mise cache  ' + cache['detail'], color='2' if preview else '32')
         self.section('Security advisories', security, '33')
         if affected:
             overview = f"Advisories matched packages in {plural(len(affected), 'tool')}."
@@ -938,8 +948,8 @@ def entity(name, value, kind='version', **details):
 
 def snapshot(name):
     config = tomllib.loads(CONFIG.read_text())
-    if name in ('audit', 'dependency-audit', 'shell-doctor'):
-        return {}  # Read-only checks have no installed artifacts to compare.
+    if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift'):
+        return {}  # These stages do not change installed versions.
     if name == 'mise':
         return {'mise': entity('Mise', read_command([MISE, '--version']).split()[0])}
     if name == 'rustup':
@@ -1811,6 +1821,7 @@ def health():
         except Exception as error:
             checks[name] = {'state': 'failed', 'detail': str(error)}
     check('mise-doctor', doctor_health)
+    check('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
     def last_attempt():
         skip = load_report(STATE / 'last-scheduled-skip.json')
         if skip:
@@ -2571,6 +2582,9 @@ def main(argv=None):
                     step(key, lambda: zoom_update(False, log, command, interactive=True, console=console))
                 else:
                     step(key, lambda k=key: cask_update(k, args.check, log, command))
+            if args.check:
+                step('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
+            step('cache', lambda: machine_checks.cache(MISE, HOME, ENV, args.check))
             # Exercise the installed shell after repository, tool and app changes.
             step('shell-doctor', lambda: command(
                 [sys.executable, CONFIG.parent / 'scripts/shell_doctor.py', '--quick'], log, timeout=50))

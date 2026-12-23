@@ -1,4 +1,5 @@
 """Validate restore prerequisites without reading or changing a host setup."""
+import json
 from pathlib import Path
 import tomllib
 
@@ -12,6 +13,15 @@ for name, entry in config['dotfiles'].items():
         path = root / source.removeprefix(prefix)
         assert path.is_file(), f'Missing bootstrap source for {name}: {path}'
         assert path.resolve().is_relative_to(root), f'Source escapes checkout: {name}'
+# Only the public repo URL belongs in the shared editor fragment.
+editors = {key: item for key, item in config['dotfiles'].items() if item.get('merge')}
+assert set(editors) == {f'~/Library/Application Support/{name}/User/settings.json/devcontainers'
+                        for name in ('Code', 'Cursor')}
+assert all(item['format'] == 'jsonc' and item['source'] == '~/.config/mise/dotfiles/devcontainers.json'
+           for item in editors.values())
+assert json.loads((root / 'dotfiles/devcontainers.json').read_text()) == {
+    'dotfiles.repository': 'https://github.com/trevordcampbell/dotfiles-devcontainer'}
+assert config['settings']['cache_prune_age'] == '14d'
 assert '--scheduled' in config['bootstrap']['macos']['launchd']['agents']['mise-maintenance']['args']
 assert 'macos-app:marktext' not in config['bootstrap']['packages'], 'MarkText must use the release resolver'
 assert config['vars']['marktext_artifact'] == 'MarkText.app'

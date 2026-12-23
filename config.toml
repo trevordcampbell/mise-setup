@@ -8,6 +8,8 @@ tool_update.check_duration = "24h"
 self_update.auto = true
 self_update.check_duration = "24h"
 minimum_release_age = "24h"
+# Mise uses time since last access, independently of installed versions.
+cache_prune_age = "14d"
 
 [settings.url_replacements]
 # Blender’s official mirror service handles downloads when the primary CDN rejects them.
@@ -115,7 +117,7 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --zoom'
 [tasks."maintenance:check"]
 raw = true
 quiet = true
-description = "Preview eligible Mise, tool, repository, and host package updates"
+description = "Preview updates, configuration drift and cache cleanup"
 dir = "~"
 usage = '''
 flag "--verbose" help="Show each stage and stream command output"
@@ -164,6 +166,10 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 "~/.zprofile" = { source = "~/.config/mise/dotfiles/.zprofile", mode = "symlink" }
 "~/.p10k.zsh" = { source = "~/.config/mise/dotfiles/.p10k.zsh", mode = "symlink" }
 "~/.bashrc" = { source = "~/.config/mise/dotfiles/.bashrc", mode = "symlink" }
+
+# Grok Build still reads the editor profile in the Cursor directory.
+"~/Library/Application Support/Cursor/User/settings.json/devcontainers" = { source = "~/.config/mise/dotfiles/devcontainers.json", merge = true, format = "jsonc" }
+"~/Library/Application Support/Code/User/settings.json/devcontainers" = { source = "~/.config/mise/dotfiles/devcontainers.json", merge = true, format = "jsonc" }
 
 [tasks."shell:status"]
 description = "Show managed shell repositories and dotfiles"
@@ -251,7 +257,7 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh"'
 [tasks."maintenance:health"]
 raw = true
 quiet = true
-description = "Verify automatic update services and scheduled freshness"
+description = "Verify bootstrap state, update services and scheduled freshness"
 dir = "~"
 usage = '''
 flag "--json" help="Print the structured report on stdout"
