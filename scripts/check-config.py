@@ -19,6 +19,9 @@ hooks = config['bootstrap']['hooks']
 assert '--marktext' in hooks['final'], 'Fresh restore must resolve MarkText'
 assert config['vars']['pymol_native'] and '--pymol' in hooks['final'], 'Fresh restore must resolve native PyMOL'
 assert 'shell:completions' in hooks['final']
+assert 'shell:doctor' in config['tasks']
+assert (root / 'dotfiles/paths.zsh').is_file()
+assert (root / 'scripts/shell_doctor.py').is_file()
 assert 'github:credentials' in hooks['post-tools']
 assert 'fonts:sync' in hooks['pre-dotfiles']
 assert 'install' in hooks['pre-packages'], 'Tools must precede fresh-machine font hooks'

@@ -127,14 +127,10 @@ class DesktopReleaseTests(unittest.TestCase):
             self.resolve('ledger-wallet', body + b'stagingPercentage: 10\n')
 
     def test_editor_checks_choose_the_app_version_and_validate_artifact(self):
-        stable = 'https://windsurf-stable.codeiumdata.com/darwin-arm64-dmg/stable/abcdef-123/Devin-darwin-arm64-3.15.14.dmg'
-        devin = {'windsurfVersion': '3.15.14', 'productVersion': '1.141.2', 'url': stable}
         vscode = {'productVersion': '1.148.0', 'url': 'https://vscode.download.prss.microsoft.com/dbazure/download/stable/abcdef/VSCode-darwin-arm64.zip'}
-        self.assertEqual(self.resolve('devin-desktop', devin)['version'], '3.15.14')
         self.assertEqual(self.resolve('visual-studio-code', vscode)['version'], '1.148.0')
-        for k, row in [('devin-desktop', devin), ('visual-studio-code', vscode)]:
-            with self.assertRaises(ValueError):
-                self.resolve(k, dict(row, url=row['url'].replace('arm64', 'x64')))
+        with self.assertRaises(ValueError):
+            self.resolve('visual-studio-code', dict(vscode, url=vscode['url'].replace('arm64', 'x64')))
 
     def test_redirects_verify_mac_architecture_and_release(self):
         for name, url, version in [

@@ -85,6 +85,7 @@ def label(name):
     labels = {
         'mise': 'Mise', 'tools': 'Global tools', 'rustup': 'Rustup',
         'shell-repositories': 'Configuration and shell repositories',
+        'shell-doctor': 'Shell startup',
         'shell-completions': 'Shell completions', 'variable-fonts': 'Variable fonts and dotfiles',
         'marktext': 'MarkText', 'pymol': 'PyMOL', 'brew': 'Native packages', 'setup': 'Declared setup',
         'visual-studio-code': 'Visual Studio Code', 'google-chrome': 'Google Chrome',
@@ -937,8 +938,8 @@ def entity(name, value, kind='version', **details):
 
 def snapshot(name):
     config = tomllib.loads(CONFIG.read_text())
-    if name in ('audit', 'dependency-audit'):
-        return {}  # Read-only advisory lookup. No installed artifacts to compare.
+    if name in ('audit', 'dependency-audit', 'shell-doctor'):
+        return {}  # Read-only checks have no installed artifacts to compare.
     if name == 'mise':
         return {'mise': entity('Mise', read_command([MISE, '--version']).split()[0])}
     if name == 'rustup':
@@ -1449,7 +1450,7 @@ def assess_vendor_release(key, release, app=None):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != VENDOR_APPS[key][1]:
         raise ValueError(f'Unexpected bundle identity for {app.name}')
-    if key in ('brew-cask:grok-build-app', 'brew-cask:devin-desktop', 'brew-cask:visual-studio-code'):
+    if key in ('brew-cask:grok-build-app', 'brew-cask:visual-studio-code'):
         product = json.loads((app / 'Contents/Resources/app/product.json').read_text())
         if product.get('quality') != 'stable':
             raise ValueError(f'Installed {label(key)} is not on the stable channel')
@@ -2570,6 +2571,9 @@ def main(argv=None):
                     step(key, lambda: zoom_update(False, log, command, interactive=True, console=console))
                 else:
                     step(key, lambda k=key: cask_update(k, args.check, log, command))
+            # Exercise the installed shell after repository, tool and app changes.
+            step('shell-doctor', lambda: command(
+                [sys.executable, CONFIG.parent / 'scripts/shell_doctor.py', '--quick'], log, timeout=50))
             report['finished_at'] = now()
             report['elapsed_seconds'] = round(time.monotonic() - started, 3)
             report['state'] = 'interrupted' if report.get('interrupted') else 'failed' if report['errors'] else 'success'

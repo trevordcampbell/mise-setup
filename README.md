@@ -2,7 +2,7 @@
 
 Reproducible host setup for an Apple Silicon Mac. This repository is the live global mise configuration at `~/.config/mise`. Development projects continue to use their devcontainers.
 
-`config.toml` declares the global tools, four native command-line packages, 24 desktop app casks, Poppins, MarkText, PyMOL, shell repositories, managed shell files, Google variable fonts, and automatic update jobs. Native packages use mise's built-in `brew` and `brew-cask` backends; a Homebrew installation or executable is not required. Native libraries are resolved automatically. Claude Code is the global `claude` tool from Mise’s registry; it does not depend on a global npm installation. Its background updater is disabled in the Mise environment so Mise handles updates. The terminal command `codex` comes from the global Mise registry tool `codex@latest` and follows the same 24-hour release-age policy. Run `mise which codex` to locate the standalone CLI. The desktop app maintains its own bundled binary. Claude Desktop and T3 Code Nightly retain their built-in app updaters and can be adopted without replacing their installed bundles. Blender is installed and upgraded through Mise’s native cask backend. Its release downloads use Blender’s official mirror service and retain the cask’s checksum verification.
+`config.toml` declares the global tools, four native command-line packages, 23 desktop app casks, Poppins, MarkText, PyMOL, shell repositories, managed shell files, Google variable fonts, and automatic update jobs. Native packages use mise's built-in `brew` and `brew-cask` backends; a Homebrew installation or executable is not required. Native libraries are resolved automatically. Claude Code is the global `claude` tool from Mise’s registry; it does not depend on a global npm installation. Its background updater is disabled in the Mise environment so Mise handles updates. The terminal command `codex` comes from the global Mise registry tool `codex@latest` and follows the same 24-hour release-age policy. Run `mise which codex` to locate the standalone CLI. The desktop app maintains its own bundled binary. Claude Desktop and T3 Code Nightly retain their built-in app updaters and can be adopted without replacing their installed bundles. Blender is installed and upgraded through Mise’s native cask backend. Its release downloads use Blender’s official mirror service and retain the cask’s checksum verification.
 
 Google Antigravity is available from Applications and the terminal. Launch the desktop app with `open -a Antigravity` or run `agy` for the standalone CLI. Mise manages the desktop cask and updates the CLI under the global 24-hour release-age policy.
 
@@ -38,9 +38,25 @@ Use `uv venv` to create an environment, `uv pip install` for packages inside it,
 
 The optional terminal tools `cmatrix`, GNU `gzip`, `tree`, and `wget`, the disabled `fzf-tab` checkout, and the Supabase CLI are intentionally excluded. macOS supplies `gzip`, `gunzip`, and `curl`.
 
-Zsh uses Mise’s `eza` directly for `ls`, `l` (respect Git ignores), `la` (include hidden files), `ll` and `lla` (long listings), and `lt` and `lta` (tree views). Icons and file-type markers appear only in a terminal. Use `command ls` for macOS options. Before `eza` is installed, Oh My Zsh’s usual listings work. Linux containers use the separate [devcontainer dotfiles](https://github.com/trevordcampbell/dotfiles-devcontainer).
-
 Reference: [uv Python discovery and preferences](https://docs.astral.sh/uv/concepts/python-versions/).
+
+## Shell setup
+
+Open a new terminal after a shell update. Run `mise run shell:doctor` to test the installed links, login shims, interactive Mise activation, completions, PATH, aliases and fzf bindings. It queues input before the first prompt in real login and non-login terminals. Both maintenance modes and the scheduled update run the shorter startup checks. `mise run shell:update` runs the full doctor after refreshing repositories and completions.
+
+Zsh shares the native package and OrbStack paths through `dotfiles/paths.zsh`. Oh My Zsh loads MarkText, interactive directory completion, autosuggestions and syntax highlighting. The latter two are the only external plugins. Mise owns repository updates. Powerlevel10k keeps instant prompt diagnostics enabled and shows cloud and Kubernetes context on relevant commands.
+
+Bash and Zsh use the installed fzf integration. In Zsh, Ctrl-R searches history, Alt-C opens the directory picker and Tab retains interactive directory completion. Git and Docker completions come from Git and OrbStack. Use the full Git and Docker commands in place of the old plugin shortcuts.
+
+| Shortcut | With eza | Native fallback |
+| --- | --- | --- |
+| `l` | Respect Git ignores | Standard listing |
+| `la` | Include hidden files | Include hidden files |
+| `ll` / `lla` | Long listing / include hidden files | Long listing / include hidden files |
+| `lt` / `lta` | Tree / include hidden files | Recursive listing / include hidden files |
+
+Use `command ls` for macOS-specific flags. The [devcontainer dotfiles](https://github.com/trevordcampbell/dotfiles-devcontainer) follow this shortcut layout and keep the image's own tools. Containers handle Bun's Node compatibility link locally. Neither repository downloads the other at shell startup.
+
 
 Official references: [install mise](https://mise.jdx.dev/installing-mise.html), [bootstrap](https://mise.jdx.dev/bootstrap.html), and [adopt a global configuration repository](https://mise.jdx.dev/bootstrap/from-repository.html).
 
@@ -63,6 +79,7 @@ mise run maintenance:health
 mise run maintenance:history
 mise run maintenance:dependencies
 mise run shell:status
+mise run shell:doctor
 mise run shell:update
 mise run fonts:check
 mise run fonts:update
@@ -82,7 +99,7 @@ For a successful desktop app upgrade, the saved report records the native cask v
 
 Failed command summaries include the operation and its diagnostic cause. Mise’s version banner and verbose-help footer stay in the log. Failed stages retain any observed partial changes. When a setup inventory section cannot be read, the report records which read failed and compares the sections it could inspect both times. Missing or unreadable state is reported as unverified, never as unchanged. Most running apps receive a native dry-run check: confirmed current apps are not deferred, confirmed outdated apps are pending until closed, and ambiguous versions are reported as unverified. Native checks use the same platform metadata and ownership rules as Mise installation. No apps are quit automatically. Repeated confirmed deferrals retain their first deferred timestamp and consecutive run count. Snapshots describe observed changes during the stage; a vendor or another updater acting concurrently can also change installed state. Clean repository updates fast-forward; dirty repositories are explicitly listed as preserved.
 
-Maintenance checks self-updating desktop apps against their vendors even while they are open. Claude Desktop uses Anthropic’s current universal macOS release. Bruno and Macs Fan Control use the publishers’ stable GitHub releases with a matching macOS installer. GitHub Desktop and Slack use the vendor download redirect for the Mac’s architecture. Discord, Postman, VS Code and Devin use their stable update APIs. Devin uses its own product version. Ledger Wallet and Antigravity use the desktop updater manifests. Opera checks its full bundle build against a published stable macOS installer. iTerm2, DaisyDisk, DevUtils and ChatGPT use compatible releases from their stable Sparkle feeds. Grok Build checks the editor’s stable macOS update endpoint, and Chrome checks the fully rolled-out macOS stable release.
+Maintenance checks self-updating desktop apps against their vendors even while they are open. Claude Desktop uses Anthropic’s current universal macOS release. Bruno and Macs Fan Control use the publishers’ stable GitHub releases with a matching macOS installer. GitHub Desktop and Slack use the vendor download redirect for the Mac’s architecture. Discord, Postman and VS Code use their stable update APIs. Ledger Wallet and Antigravity use the desktop updater manifests. Opera checks its full bundle build against a published stable macOS installer. iTerm2, DaisyDisk, DevUtils and ChatGPT use compatible releases from their stable Sparkle feeds. Grok Build checks the editor’s stable macOS update endpoint, and Chrome checks the fully rolled-out macOS stable release.
 
 T3 Code uses the official `brew-cask:t3-code@nightly` cask on fresh installs and restores. The managed bundle is `/Applications/T3 Code (Nightly).app`. Maintenance reads the publisher’s Nightly release pointer and the tagged macOS updater manifest, checks the installer checksum for this Mac’s architecture, and compares the base version, date, and run number. Updates wait while the managed app is open. If the app switches channels or the Nightly feed cannot be verified, maintenance reports the reason and leaves the app in place. [T3 Code release channels](https://github.com/pingdotgg/t3code/blob/main/docs/operations/03_release.md)
 
@@ -98,7 +115,7 @@ Maintenance tries the cask first when a closed app has an update. If the cask fi
 
 | Installer verification | Desktop apps |
 | --- | --- |
-| Publisher SHA-256 or SHA-512 for the exact asset | Antigravity, Bruno, Devin Desktop, GitHub Desktop, Ledger Wallet, Macs Fan Control, Opera, T3 Code Nightly, Visual Studio Code |
+| Publisher SHA-256 or SHA-512 for the exact asset | Antigravity, Bruno, GitHub Desktop, Ledger Wallet, Macs Fan Control, Opera, T3 Code Nightly, Visual Studio Code |
 | Sparkle Ed25519 signature checked with the public key in the installed app | ChatGPT, CodexBar (publisher tap), DevUtils, iTerm2 |
 | Developer ID signature on the complete disk image, verified against the installed publisher before mounting | Claude Desktop, Grok Build, Google Chrome, Slack |
 | Vendor SHA-256 on the complete updater package | Discord (full stable desktop distribution) |
@@ -187,7 +204,7 @@ Run `mise -C "$HOME" bootstrap status --missing` to see which declared resources
 
 ## Save configuration changes
 
-The global config, scripts, and tests are ordinary files in this checkout. The six shell startup/prompt files are symlinks into `dotfiles/`. Editing `~/.zshrc` or `~/.p10k.zsh` therefore edits the tracked source. The `dotfiles` shell alias runs Git in `~/.config/mise`:
+The global config, scripts, and tests are ordinary files in this checkout. The four shell startup/prompt files are symlinks into `dotfiles/`. Editing `~/.zshrc` or `~/.p10k.zsh` therefore edits the tracked source. The `dotfiles` shell alias runs Git in `~/.config/mise`:
 
 ```sh
 dotfiles status
@@ -202,6 +219,8 @@ Changes are not automatically committed or pushed. Review and push changes you w
 Tokens, passwords, SSH keys, shell histories, recordings, and app data are not stored here. Keep machine-specific private shell settings in `~/.config/zsh/local.zsh`, which the Zsh startup file sources if present. GitHub authentication stays in GitHub CLI's local credential storage. Sign in with `mise exec -- gh auth login --hostname github.com --git-protocol https --web` when you want to push changes; reading and restoring this public repository works without authentication. This checkout uses GitHub's noreply commit identity to avoid exposing a personal email address. The previous public dotfiles repository remains a historical snapshot; this repository is now the active configuration.
 
 ## Verification
+
+The macOS workflow runs the full terminal doctor in a temporary home with real Zsh plugins, Mise, fzf, eza, Python and Node. Small completion fixtures stand in for the desktop tools absent from the runner. The installed doctor checks the live completion files.
 
 ```sh
 mise exec -- python "$HOME/.config/mise/tests/test_maintenance.py"

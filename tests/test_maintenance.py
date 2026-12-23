@@ -981,10 +981,15 @@ class MaintenanceOutputTests(unittest.TestCase):
         self.assertIn('OSV offline', self.stdout.getvalue())
         self.assertNotIn('0 advisories', self.stdout.getvalue())
 
+    def test_check_runs_quick_shell_diagnostics(self):
+        self.assertEqual(self.invoke(['--check', '--json']), 0)
+        self.assertEqual(json.loads(self.stdout.getvalue())['results']['shell-doctor']['state'], 'checked')
+
     def test_json_stdout_is_exactly_the_saved_report(self):
         self.assertEqual(self.invoke(['--json']), 0)
         report = json.loads(self.stdout.getvalue())
         self.assertEqual(report, json.loads((self.state / 'last-run.json').read_text()))
+        self.assertEqual(report['results']['shell-doctor']['state'], 'success')
         self.assertEqual(report['state'], 'success')
         self.assertEqual(self.stderr.getvalue(), '')
         self.assertIn('log', report)

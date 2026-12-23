@@ -35,7 +35,6 @@ APPS = {
     'postman': ('Postman.app', 'com.postmanlabs.mac'),
     'slack': ('Slack.app', 'com.tinyspeck.slackmacgap'),
     'visual-studio-code': ('Visual Studio Code.app', 'com.microsoft.VSCode'),
-    'devin-desktop': ('Devin.app', 'com.exafunction.windsurf'),
     'daisydisk': ('DaisyDisk.app', 'com.daisydiskapp.DaisyDiskStandAlone'),
     'devutils': ('DevUtils.app', 'tonyapp.devutils'),
     'opera': ('Opera.app', 'com.operasoftware.Opera'),
@@ -280,19 +279,12 @@ def redirected_release(name, arch):
     return release(source, match[1], **artifact)
 
 
-def editor_release(name, arch):
-    if name == 'devin-desktop':
-        target = f'darwin-{arch}-dmg'
-        source = f'https://windsurf-stable.codeium.com/api/update/{target}/stable/latest'
-        data = json.loads(fetch(source))
-        version = data['windsurfVersion']
-        artifact = rf'https://windsurf-stable\.codeiumdata\.com/{target}/stable/[0-9a-f]+(?:-[0-9a-f]+)?/Devin-darwin-{arch}-{re.escape(version)}\.dmg'
-    else:
-        target = 'darwin-arm64' if arch == 'arm64' else 'darwin'
-        source = f'https://update.code.visualstudio.com/api/update/{target}/stable/latest'
-        data = json.loads(fetch(source))
-        version = data['productVersion']
-        artifact = rf'https://vscode\.download\.prss\.microsoft\.com/dbazure/download/stable/[0-9a-f]+/VSCode-{target}\.zip'
+def vscode_release(arch):
+    target = 'darwin-arm64' if arch == 'arm64' else 'darwin'
+    source = f'https://update.code.visualstudio.com/api/update/{target}/stable/latest'
+    data = json.loads(fetch(source))
+    version = data['productVersion']
+    artifact = rf'https://vscode\.download\.prss\.microsoft\.com/dbazure/download/stable/[0-9a-f]+/VSCode-{target}\.zip'
     if not re.fullmatch(artifact, data['url']):
         raise ValueError('Unexpected installer in the stable editor release feed')
     return release(source, version, **checksum_asset(data['url'], data.get('sha256hash')))
@@ -398,8 +390,8 @@ def latest(name, state, write, *, run=None):
         return sparkle_release(name, arch)
     if name in ('slack', 'github'):
         return redirected_release(name, arch)
-    if name in ('devin-desktop', 'visual-studio-code'):
-        return editor_release(name, arch)
+    if name == 'visual-studio-code':
+        return vscode_release(arch)
     if name == 'blender':
         return blender_release(arch)
     if name == 'opera':

@@ -33,6 +33,18 @@ jobs:
           version: ${{ matrix.mise }}
           install: false
           cache: false
+      - name: Check shell syntax
+        shell: bash
+        run: |
+          if ! command -v zsh >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y zsh
+          fi
+          for source in dotfiles/.zshrc dotfiles/.zprofile dotfiles/.p10k.zsh dotfiles/paths.zsh; do
+            zsh -n "$source"
+          done
+          bash -n dotfiles/.bashrc
+          bash -n tests/shell_smoke.sh
       - name: Test without an installed host setup
         shell: bash
         run: |
@@ -54,16 +66,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python tests/restore_smoke.py
-      - name: Check shell syntax
-        shell: bash
-        run: |
-          if ! command -v zsh >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y zsh
-          fi
-          for source in dotfiles/.zshrc dotfiles/.zprofile dotfiles/.p10k.zsh dotfiles/.fzf.zsh; do
-            zsh -n "$source"
-          done
-          for source in dotfiles/.bashrc dotfiles/.fzf.bash; do
-            bash -n "$source"
-          done
+      - name: Verify the full terminal doctor with pinned plugins
+        if: runner.os == 'macOS'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tests/shell_smoke.sh

@@ -59,7 +59,6 @@ osv-scanner = "latest"
 
 # Additional desktop apps and complete font packages.
 "brew-cask:grok-build-app" = { version = "latest", adopt = true }
-"brew-cask:devin-desktop" = { version = "latest", adopt = true }
 "brew-cask:google-chrome" = { version = "latest", adopt = true }
 "brew-cask:daisydisk" = { version = "latest", adopt = true }
 "brew-cask:devutils" = { version = "latest", adopt = true }
@@ -164,8 +163,6 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 "~/.zshrc" = { source = "~/.config/mise/dotfiles/.zshrc", mode = "symlink" }
 "~/.zprofile" = { source = "~/.config/mise/dotfiles/.zprofile", mode = "symlink" }
 "~/.p10k.zsh" = { source = "~/.config/mise/dotfiles/.p10k.zsh", mode = "symlink" }
-"~/.fzf.zsh" = { source = "~/.config/mise/dotfiles/.fzf.zsh", mode = "symlink" }
-"~/.fzf.bash" = { source = "~/.config/mise/dotfiles/.fzf.bash", mode = "symlink" }
 "~/.bashrc" = { source = "~/.config/mise/dotfiles/.bashrc", mode = "symlink" }
 
 [tasks."shell:status"]
@@ -173,10 +170,16 @@ description = "Show managed shell repositories and dotfiles"
 dir = "~"
 run = ["mise bootstrap repos status", "mise dotfiles status"]
 
+[tasks."shell:doctor"]
+description = "Check shell startup, first input, completions, bindings and tool paths"
+dir = "~"
+quiet = true
+run = '"$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/shell_doctor.py"'
+
 [tasks."shell:update"]
 description = "Fast-forward clean shell repositories and refresh mise completions"
 dir = "~"
-run = ["mise bootstrap repos update --skip-dirty -y", "mise run shell:completions"]
+run = ["mise bootstrap repos update --skip-dirty -y", "mise run shell:completions", "mise run shell:doctor"]
 
 [tasks."shell:completions"]
 description = "Refresh Zsh completions for Mise and the installed Codex CLI"
