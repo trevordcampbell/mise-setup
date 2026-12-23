@@ -154,7 +154,6 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 [bootstrap.repos]
 "~/.config/mise" = { url = "https://github.com/trevordcampbell/mise-setup.git", ref = "main" }
 "~/.oh-my-zsh" = { url = "https://github.com/ohmyzsh/ohmyzsh.git", ref = "master" }
-"~/.oh-my-zsh/custom/plugins/ls" = { url = "https://github.com/zpm-zsh/ls.git", ref = "master" }
 "~/.oh-my-zsh/custom/plugins/zsh-autosuggestions" = { url = "https://github.com/zsh-users/zsh-autosuggestions", ref = "master" }
 "~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting" = { url = "https://github.com/zsh-users/zsh-syntax-highlighting.git", ref = "master" }
 "~/.oh-my-zsh/custom/themes/powerlevel10k" = { url = "https://github.com/romkatv/powerlevel10k.git", ref = "master" }

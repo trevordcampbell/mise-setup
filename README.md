@@ -36,7 +36,9 @@ Mise manages the current Python interpreter and `uv@latest`; both join automatic
 
 Use `uv venv` to create an environment, `uv pip install` for packages inside it, `uv sync` / `uv run` for projects already configured for uv, and `uvx` for temporary Python command-line tools. Existing development projects and devcontainers are not converted automatically. For a new environment using the current host Python explicitly, run `uv venv --python "$(mise which python)"`.
 
-The optional terminal tools `cmatrix`, GNU `gzip`, `tree`, and `wget`, the disabled `fzf-tab` checkout, and the Supabase CLI are intentionally excluded. macOS supplies `gzip`, `gunzip`, and `curl`; the shell's `lt` and `lta` functions use eza for tree views.
+The optional terminal tools `cmatrix`, GNU `gzip`, `tree`, and `wget`, the disabled `fzf-tab` checkout, and the Supabase CLI are intentionally excluded. macOS supplies `gzip`, `gunzip`, and `curl`.
+
+Zsh uses Mise’s `eza` directly for `ls`, `l` (respect Git ignores), `la` (include hidden files), `ll` and `lla` (long listings), and `lt` and `lta` (tree views). Icons and file-type markers appear only in a terminal. Use `command ls` for macOS options. Before `eza` is installed, Oh My Zsh’s usual listings work. Linux containers use the separate [devcontainer dotfiles](https://github.com/trevordcampbell/dotfiles-devcontainer).
 
 Reference: [uv Python discovery and preferences](https://docs.astral.sh/uv/concepts/python-versions/).
 

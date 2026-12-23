@@ -91,7 +91,6 @@ ZSH_THEME="powerlevel10k/powerlevel10k"
 
 plugins=(
 	git
-	ls
 	docker
 	docker-compose
 	history
@@ -140,9 +139,6 @@ source "$ZSH/oh-my-zsh.sh"
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
-
-export ZSH_LS_BACKEND="eza"
-
 export PATH="$HOME/.local/bin:$PATH"
 
 
@@ -151,6 +147,17 @@ export PATH="$HOME/.codeium/windsurf/bin:$PATH"
 
 # Manage development tool versions with mise.
 eval "$("$HOME/.local/bin/mise" activate zsh)"
+
+# Use Mise's eza when available. During bootstrap, keep Oh My Zsh's native ls aliases.
+if (( $+commands[eza] )); then
+  alias ls='eza --icons=auto --classify=auto --group-directories-first --time-style=long-iso --group --git'
+  alias l='ls --git-ignore'
+  alias la='ls -a'
+  alias ll='ls --header --long'
+  alias lla='ll -a'
+  alias lt='ls --tree'
+  alias lta='lt -a'
+fi
 
 # Edit the checked-out dotfiles and keep local secrets outside the repository.
 alias dotfiles='git -C "$HOME/.config/mise"'
