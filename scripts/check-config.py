@@ -25,6 +25,13 @@ assert config['settings']['tool_update']['self_update_first']
 assert config['settings']['download_cache_max_size'] == '512MiB'
 assert config['settings']['minimum_release_age'] == '24h'
 assert config['vars']['host_maintenance']
+assert config['settings']['prune']['exclude'] == ['rust']
+assert config['bootstrap']['macos']['command_line_tools']
+assert config['bootstrap']['repos']['~/.config/mise']['ref'] == 'verified'
+assert config['settings']['github']['oauth_export_env'] == ''
+assert (root/'scripts/mise-github-credential.sh').is_file()
+assert config['tools']['node'] == config['tools']['python'] == 'latest'
+assert 'sbom' in config['tasks']['maintenance:sbom']['run']
 for mode in ('security', 'storage', 'cleanup'):
     assert '--' + mode in config['tasks']['maintenance:' + mode]['run']
 assert '--fast' in config['tasks']['maintenance:update']['usage']

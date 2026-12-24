@@ -922,6 +922,20 @@ class MaintenanceOutputTests(unittest.TestCase):
         self.assertEqual(exercise([RuntimeError('offline'), 'invalid']), (True, True, False))
         self.assertEqual(exercise(['{"version":"1","latest":"2"}','{"a":{}}']), (True, True, False))
 
+    def test_self_update_failure_blocks_setup_and_global_upgrades_but_keeps_audits(self):
+        calls=[]
+        def run(args, *a, **k):
+            calls.append(args)
+            if 'self-update' in args:
+                raise RuntimeError('network unavailable')
+        self.assertEqual(self.invoke(['--json'],command=run),1)
+        report=json.loads(self.stdout.getvalue())
+        self.assertEqual(report['errors'],['mise'])
+        for name in ('setup','tools'):
+            self.assertEqual(report['results'][name]['state'],'blocked')
+        self.assertFalse(any('--global' in c and 'upgrade' in c for c in calls))
+        self.mock_dependencies.assert_called_once()
+
     def test_saved_download_timeout_stays_compact_without_changing_json(self):
         error = str(subprocess.TimeoutExpired(['/usr/bin/curl', '--output', '/tmp/release.zip'], 330))
         result = {'state': 'failed', 'error': error}

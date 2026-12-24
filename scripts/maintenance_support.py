@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 import time
+import tomllib
 
 _ARCHIVES = ContextVar('desktop_cache', default=None)
 
@@ -62,23 +63,60 @@ def live_packages(mise, home, env, manifest):
     if result.returncode not in (0, 1):
         raise RuntimeError('Cannot read effective Mise package declarations')
     data = json.loads(result.stdout)
-    wanted = {}
+    local = home / '.config/mise/config.local.toml'
+    overrides = tomllib.loads(local.read_text()).get('bootstrap', {}).get('packages', {}) if local.exists() else {}
+    skipped = {k for k, v in overrides.items() if isinstance(v, dict) and v.get('skip') is True}
+    if not isinstance(data, dict):
+        raise RuntimeError('Invalid package inventory')
+    seen, wanted, issues = set(), set(), []
     for manager, group in data.items():
+        if not isinstance(group, dict) or not isinstance(group.get('packages'), list):
+            raise RuntimeError(f'Invalid inventory for {manager}')
         for row in group['packages']:
-            if row.get('desired_state', 'present') != 'present':
+            name = row['package']
+            key = manager + ':' + name
+            # Newer Mise may normalize a qualified tap name to the cask token.
+            aliases = [k for k in packages if k.startswith(manager + ':') and k.rsplit(':', 1)[1].split('/')[-1] == name]
+            if key not in packages and len(aliases) == 1:
+                key = aliases[0]
+            if key in seen:
+                issues.append(f'{key} (duplicate status)')
                 continue
-            key = manager + ':' + row['package']
-            # Some Mise releases normalize the tap-qualified token in status.
-            declared = [
-                k
-                for k in packages
-                if k.startswith(manager + ':') and k.split(':', 1)[1].split('/')[-1] == row['package']
-            ]
-            if key not in packages and len(declared) == 1:
-                key = declared[0]
-            if key in packages:
-                wanted[key] = packages[key]
-    return {k: v for k, v in packages.items() if k in wanted}
+            seen.add(key)
+            state = row.get('state')
+            desired = row.get('desired_state', 'present')
+            if state not in ('installed', 'missing', 'outdated', 'absent', 'version-mismatch') or desired not in ('present','absent'):
+                reason = ' '.join(str(row.get('reason') or state or 'missing status').split())[:160]
+                issues.append(f'{key} ({reason})')
+                continue
+            if desired == 'present' and key in packages and key not in skipped:
+                wanted.add(key)
+    issues.extend(f'{k} (no status)' for k in sorted(set(packages) - skipped - seen))
+    verified = {k: v for k, v in packages.items() if k in wanted}
+    if issues:
+        # Only individually addressed, independently confirmed casks may proceed.
+        # Never call a manager-wide apply or any cleanup with an incomplete set.
+        raise IncompleteInventory(issues, {k:v for k,v in verified.items() if k.startswith('brew-cask:')})
+    return verified
+
+
+class IncompleteInventory(RuntimeError):
+    def __init__(self, issues, confirmed):
+        self.confirmed = confirmed
+        super().__init__('Incomplete package inventory: ' + ', '.join(issues))
+
+
+def selected_manifest(home, manifest):
+    """Exclude local skip overrides from snapshots as well as apply and cleanup."""
+    local = home / '.config/mise/config.local.toml'
+    if not local.is_file() or not manifest.get('vars', {}).get('host_maintenance'):
+        return manifest
+    overrides = tomllib.loads(local.read_text()).get('bootstrap', {})
+    boot = dict(manifest['bootstrap'])
+    for name in ('packages', 'repos'):
+        excluded = {k for k,v in overrides.get(name, {}).items() if isinstance(v, dict) and v.get('skip') is True}
+        boot[name] = {k:v for k,v in boot.get(name, {}).items() if k not in excluded}
+    return dict(manifest, bootstrap=boot)
 
 
 @contextmanager

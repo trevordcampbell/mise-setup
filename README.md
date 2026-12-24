@@ -14,19 +14,14 @@ Google Antigravity is available from Applications and the terminal. Launch the d
 
 ## Restore on a new Mac
 
-1. Install Apple's Command Line Tools if Git is unavailable. Run `xcode-select --install`, finish Apple's installer, then confirm `git --version` works. This avoids bootstrap offering to install Homebrew to obtain Git.
-2. Install the official mise binary:
+Install the official Mise binary, then let Mise install Apple’s Command Line Tools if needed. This step comes before Git is needed to clone the repository. It can request administrator authorization. Bootstrap also declares `command_line_tools = true` to check the prerequisite on future restores.
 
-   ```sh
-   curl -fsSL https://mise.run | sh
-   ```
-
-3. Adopt this public repository and apply the complete configuration. GitHub sign-in is not needed to restore:
-
-   ```sh
-   "$HOME/.local/bin/mise" -C "$HOME" bootstrap --adopt trevordcampbell/mise-setup --yes --force-dotfiles
-   exec zsh -l
-   ```
+```sh
+curl -fsSL https://mise.run | sh
+"$HOME/.local/bin/mise" -C "$HOME" bootstrap macos command-line-tools apply -y
+"$HOME/.local/bin/mise" -C "$HOME" bootstrap --adopt 'https://github.com/trevordcampbell/mise-setup.git?ref=verified' --yes --force-dotfiles
+exec zsh -l
+```
 
 `--adopt` clones the repository into `~/.config/mise`, so later commands read it as their global configuration. `--force-dotfiles` replaces existing shell startup files with this setup; review those files first when restoring onto a Mac with custom settings. An existing nonempty `~/.config/mise` that is not this repository must be reviewed and merged or moved aside before adoption. On an already adopted Mac, pull and reconcile the complete setup with `mise run setup:sync`. Local Git edits are preserved and reported, and missing native packages are installed before upgrades. You can also preview with `mise -C "$HOME" bootstrap --dry-run`; apply with `mise -C "$HOME" bootstrap --yes --skip-dirty`. Add `--update` to fast-forward the configuration checkout first.
 
@@ -34,7 +29,7 @@ Mise must live at `~/.local/bin/mise`, because the update jobs use that stable p
 
 This manifest targets macOS ARM64, not a Linux server or Intel Mac. App logins, licenses, preferences, terminal font selection, documents, OrbStack containers, and application databases still need their own restore or sign-in. App Store applications, licensed vendor applications, and macOS system applications are outside this manifest. No project configurations, APFS volumes, or Time Machine settings are changed.
 
-The postinstall hooks for Python 3.15.2 and Node 26.13.1 upgrade their original bundled pip 26.2.2 and npm 11.20.0 to pip 26.3 and npm 11.21.3 respectively. Each uses an age-eligible official distribution with a pinned digest and installs it in the owning Mise runtime. Other runtime versions and already-updated managers keep their distributor or installed versions. Virtual environments manage their own packages.
+Node and Python use Mise’s latest eligible runtimes with their upstream bundled npm and pip. The disposable restore test checks the active binaries and runs both package managers, then repeats installation to verify that nothing changes.
 
 ## Python and uv
 
@@ -74,9 +69,9 @@ Official references: [install mise](https://mise.jdx.dev/installing-mise.html), 
 
 ## Automatic updates
 
-The built-in tool watcher checks Mise first with `tool_update.self_update_first`. Nightly maintenance checks the eligible version and global outdated list. If the watcher has already updated the machine, the nightly job skips duplicate upgrades. A failed or inconclusive lookup falls back to normal upgrades. Manual updates still explicitly request both upgrades.
+The built-in tool watcher checks Mise first with `tool_update.self_update_first`. Nightly maintenance checks the eligible version and global outdated list. If the watcher has already updated the machine, the nightly job skips duplicate upgrades. A failed or inconclusive lookup falls back to normal upgrades. Manual updates explicitly request both upgrades. A failed Mise self-update blocks tool upgrades and tool-installing bootstrap steps in that run. The full run still checks advisories.
 
-Maintenance overlaps up to five vendor metadata requests with the security checks. A result older than five minutes is refreshed. Installs, app usage checks and disk image mounts remain sequential. Zoom, OrbStack and Spotify keep their dedicated checks. Completion generation depends on the installed Mise and Codex binaries, configuration and actual output files. Font staging checks the eligible upstream revisions and verifies the local fonts and licenses before reusing an index.
+Maintenance overlaps up to five vendor metadata requests with the security checks. Version and dependency scans run concurrently with independent logs. The dependency stage records the actual scanner duration in `scan_seconds`. Its visible elapsed time includes only the remaining wait. Font family metadata is queried in parallel before sequential verification and deployment. A result older than five minutes is refreshed. Installs, app usage checks and disk image mounts remain sequential. Zoom, OrbStack and Spotify keep their dedicated checks. Completion generation depends on the installed Mise and Codex binaries, configuration and actual output files. Font staging checks the eligible upstream revisions and verifies the local fonts and licenses before reusing an index.
 
 The maintenance LaunchAgent runs at login/load and daily at 03:00. It updates mise, global tools, rustup, native packages, idle desktop apps, fonts, and clean shell repositories, including this configuration checkout. Running applications wait for a later run. Repository updates only fast-forward and skip local edits. Mise, tool, MarkText, and PyMOL releases observe a 24-hour minimum age; rustup uses its official stable self-updater. Oh My Zsh's separate updater is disabled.
 
@@ -110,11 +105,14 @@ mise run fonts:update
 | `mise run maintenance:check` | Full update preview, audits, bootstrap drift and package cleanup preview |
 | `mise run maintenance:security` | Refresh tool and dependency advisories without upgrading |
 | `mise run maintenance:security --apply` | Run `mise upgrade --global --vulnerable` within current constraints, then rescan |
+| `mise run maintenance:sbom` | Write the native CycloneDX tool inventory to stdout |
 | `mise run maintenance:storage` | Show disk usage for installers, shared downloads and Rust toolchains |
 | `mise run maintenance:cleanup` | Preview cleanup, including reasons for retaining Rust toolchains |
 | `mise run maintenance:cleanup --apply` | Apply eligible cleanup and measure cache and filesystem changes |
 
-Each command accepts `--json`. Fast and security runs save `last-fast.json` and `last-security.json` separately. Neither advances the full maintenance or nightly health timestamp. A successful security scan also refreshes the dependency report. Native vulnerable upgrades cover tools recognized by Mise. The extra checks for Rust and bundled dependencies remain advisory.
+Export a point-in-time global inventory with `mise run maintenance:sbom > "$HOME/mise-tools.cdx.json"`. Its stdout is JSON by default. Rust may lack a package URL and unlocked tools can lack checksums. Desktop apps and bundled libraries are outside this export. Keep it local unless you intend to share the inventory.
+
+The other commands accept `--json`. Fast and security runs save `last-fast.json` and `last-security.json` separately. Neither advances the full maintenance or nightly health timestamp. Health names the latest completed assessment across updates, previews and focused scans. The separate `latest_security_assessment` JSON field includes its origin and timestamp. A newer incomplete attempt triggers a warning without hiding the last good results. A successful security scan also refreshes the dependency report. Native vulnerable upgrades cover tools recognized by Mise. The extra checks for Rust and bundled dependencies remain advisory.
 
 The tasks are global: run `mise run maintenance:update` from any directory. The task switches to your home directory before launching the updater, and the updater strips inherited Mise overrides from its child environment so host maintenance uses your global setup. A project can override a task with the same name; `mise -C "$HOME" run maintenance:update` remains available to explicitly select the host task.
 
@@ -241,12 +239,14 @@ Run `mise -C "$HOME" bootstrap status --missing` to see which declared resources
 
 Mise keeps the shared CLI download cache bounded with `download_cache_max_size = "512MiB"`. Full updates run native [cache pruning](https://mise.jdx.dev/cli/cache/prune.html) with a 14-day last-access threshold. Previews use `--dry-run`. During maintenance, desktop package installs use a temporary cache, cleaned on exit including normal failure or interruption. This scope leaves CLI downloads and installation receipts intact. Direct bootstrap commands outside the wrapper can still create persistent installers.
 
+Every package row is validated before cleanup, including results returned with exit code zero. An incomplete inventory blocks cleanup and manager-wide package operations. Individually verified casks can continue. A local package exclusion also applies to before-and-after app snapshots.
+
 After a successful scheduled update, at most once every seven days, maintenance runs the same policy as `maintenance:cleanup --apply`. The detailed record is `~/.local/state/mise/maintenance/last-cleanup.json`.
 
 - If shared downloads exceed the target, Mise prunes only that cache with a one-hour threshold. Fresh entries may temporarily exceed the target.
 - Completed installers for declared casks with a Mise receipt can be removed after one hour, including the newest copy. The cleaner skips open, replaced, partial and linked archives. It never empties Downloads or removes installed apps.
 - `mise prune --configs` forgets missing tracked configurations. General tool pruning follows Mise’s normal grace period. Native package removal is review-only. The brew and cask previews ignore only the validated standalone MarkText and PyMOL resolver manifests, scoped to those preview commands. No global trust or ignore rules are added.
-- Rust cleanup considers only standard Apple Silicon release toolchains with a corresponding Mise link. It protects active/default versions, the two newest releases, overrides and project pins, custom components or targets, busy toolchains and recent installations. It rechecks eligibility before calling Mise. Checks include tracked host configs and version declarations under `~/code`, `~/Developer`, `~/Projects`, `~/Documents`, `~/Desktop` and `~/src`. To include additional roots under your home, set `rust_project_roots` under `[vars]` in the manifest to a colon-separated list. Keep any projects outside those trees in mind before enabling cleanup on another host. An incomplete project scan retains Rust toolchains.
+- Native `prune.exclude = ["rust"]` leaves Rust removal to the guarded cleanup. Rust cleanup considers only standard Apple Silicon release toolchains with a corresponding Mise link. It protects active/default versions, the two newest releases, overrides and project pins, custom components or targets, busy toolchains and recent installations. It rechecks eligibility before calling Mise. Checks include tracked host configs and version declarations under `~/code`, `~/Developer`, `~/Projects`, `~/Documents`, `~/Desktop` and `~/src`. To include additional roots under your home, set `rust_project_roots` under `[vars]` in the manifest to a colon-separated list. Keep any projects outside those trees in mind before enabling cleanup on another host. An incomplete project scan retains Rust toolchains.
 - The space report separates the change in the cache from the change in available disk space. APFS snapshots, shared blocks and concurrent writes can make those numbers differ.
 
 ### Machine-specific overrides
@@ -260,19 +260,26 @@ Maintenance reads the effective package set from Mise before starting desktop ch
 
 Check the result with `mise -C "$HOME" bootstrap packages status --json` and `mise run maintenance:check`. Remove the override to resume management. No exclusions ship enabled. Native `on_change` applies to bootstrap files and directories. This setup manages shell files as dotfiles and uses input and output checks for generated content.
 
-## Save configuration changes
+## Release configuration changes
 
-The global config, scripts, and tests are ordinary files in this checkout. The four shell startup/prompt files are symlinks into `dotfiles/`. Editing `~/.zshrc` or `~/.p10k.zsh` therefore edits the tracked source. The `dotfiles` shell alias runs Git in `~/.config/mise`:
+The Mac and new restores follow `verified`. Submit changes to `main` from a separate development checkout so the active shell stays on the tested branch. The four shell startup files are symlinks into the live repository. `dotfiles status` and `dotfiles diff` show edits made directly on the Mac. Preserve those changes in your development checkout before syncing. Maintenance skips dirty repositories.
 
 ```sh
-dotfiles status
-dotfiles diff
-dotfiles add config.toml dotfiles/.zshrc dotfiles/.p10k.zsh
-dotfiles commit -m "Update host setup"
-dotfiles push
+git clone --branch main https://github.com/trevordcampbell/mise-setup.git "$HOME/code/mise-setup"
+cd "$HOME/code/mise-setup"
+# Edit and review your changes, then stage only the intended files.
+git add config.toml
+git commit -m "Update host setup"
+git push origin main
 ```
 
-Changes are not automatically committed or pushed. Review and push changes you want available on other machines, including additions made with `mise use -g`. Use `mise run setup:sync` on another already adopted Mac to pull and apply saved changes.
+Only a successful push workflow on the latest `main` revision promotes it. The write job runs separately after Linux and macOS verification. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. Re-run the verification jobs if the runner was unavailable. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
+
+To undo a released change, use a clean development checkout on `main`. Choose a previously verified full SHA from `git tag --list 'verified-*'`. Run `sh scripts/rollback-verified.sh FULL_SHA`, review the resulting commit and push it to `main` for the same verification. This restores the tracked configuration tree in a new commit. It leaves application data, installed versions and local preferences alone.
+
+## GitHub authentication
+
+Mise asks the installed global GitHub CLI for authentication only for github.com. Its private credential command uses the stable global installation link without a recursive shim. Missing CLI or login falls back to public access. The native OAuth shell export is disabled. No secret belongs in this checkout, reports, or a launchd environment.
 
 Tokens, passwords, SSH keys, shell histories, recordings, and app data are not stored here. Keep machine-specific private shell settings in `~/.config/zsh/local.zsh`, which the Zsh startup file sources if present. GitHub authentication stays in GitHub CLI's local credential storage. Sign in with `mise exec -- gh auth login --hostname github.com --git-protocol https --web` when you want to push changes; reading and restoring this public repository works without authentication. This checkout uses GitHub's noreply commit identity to avoid exposing a personal email address. The previous public dotfiles repository remains a historical snapshot; this repository is now the active configuration.
 
@@ -287,4 +294,4 @@ mise -C "$HOME" doctor
 mise -C "$HOME" bootstrap --dry-run
 ```
 
-GitHub Actions runs portable tests on Linux/Python 3.11 with Mise 2026.11.12 and macOS/Python 3.15 with the latest Mise release on each push and pull request, plus TOML/restore-source validation, Mise task graph checks, Python compilation, and shell syntax checks. Actions are pinned to verified commits with read-only repository permissions. Tests use temporary configs and app bundles and run against an empty home directory; CI never applies the desktop manifest. Tests cover fresh MarkText installation and official artifact verification, config synchronization ordering, separate scheduled health, bounded history and log rotation, between-run changes, native app deferrals, previews, interrupts, and verified font updates. The macOS job runs a real bootstrap dry run in a temporary home with a checkout matching the adoption layout. In separate disposable Python and Node prefixes it runs both configured postinstall hooks against corrupt bytes, an authentic update, and a second run with downloads disabled. These checks exercise the bundled pip and npm repairs independently of the stock managers currently shipped with rebuilt runtimes.
+GitHub Actions tests pushes to main and pull requests on Linux with Python 3.11 and the compatibility Mise version, plus Apple Silicon macOS with Python 3.15 and the current Mise release. Verification jobs use read-only repository permissions. Only the promotion job gets contents write permission on a successful main push. The disposable macOS test previews bootstrap, exercises supported machine-local exclusions and file change hooks on temporary fixtures, and verifies the current interpreter bundles. It never applies the desktop manifest.

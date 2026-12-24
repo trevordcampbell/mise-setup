@@ -70,6 +70,13 @@ def preview_env(state, env):
     return dict(env, MISE_IGNORED_CONFIG_PATHS=os.pathsep.join(ignored))
 
 
+def health_preview(mise, home, state, env, manifest):
+    packages = maintenance_support.live_packages(mise, home, env, manifest)
+    result = package_check(mise, home, state, env)
+    result['detail'] = f'{len(packages)} packages checked · ' + result['detail']
+    return result
+
+
 def package_check(mise, home, state, env):
     scoped = preview_env(state, env)
     candidates = {}
@@ -283,6 +290,7 @@ def cleanup(mise, home, state, env, config, apply=False):
     root = Path(run([mise, 'cache', 'path'], home, env).strip())
     if root != home / 'Library/Caches/mise' or root.resolve() != root:
         raise ValueError('Automatic cleanup requires the standard Mac cache location')
+    packages = maintenance_support.live_packages(mise, home, env, config)
     report = storage(home, root, env)
     report['packages'] = package_check(mise, home, state, env)['candidates']
     report['tools'] = {
@@ -291,7 +299,6 @@ def cleanup(mise, home, state, env, config, apply=False):
     }
     extra = config['vars'].get('rust_project_roots', '').split(os.pathsep)
     report['rust_policy'] = rust_plan(home, state, env, report, extra)
-    packages = maintenance_support.live_packages(mise, home, env, config)
     selected = dict(archives(root, packages))
     report['archives'] = {x.name: info[2] for x, info in selected.items()}
     report['dry_run'] = not apply

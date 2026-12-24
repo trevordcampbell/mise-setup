@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage official Google variable fonts for mise's dotfile deployment."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -74,7 +75,7 @@ def synchronize(check=False):
     except (OSError, ValueError):
         previous = {}
     verified = {}
-    for family, prefix in FAMILIES.items():
+    def eligible_revision(family):
         query = urlencode({'path': 'ofl/' + family, 'until': cutoff, 'per_page': 1})
         commits = api('commits?' + query)
         if not commits:
@@ -82,6 +83,13 @@ def synchronize(check=False):
         revision = commits[0]['sha']
         if not re.fullmatch(r'[0-9a-f]{40}', revision):
             raise RuntimeError('Unexpected Git revision')
+        return revision
+
+    # Fetch independent metadata in parallel. Verify and commit files in order.
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix='font') as pool:
+        eligible = dict(zip(FAMILIES, pool.map(eligible_revision, FAMILIES)))
+    for family, prefix in FAMILIES.items():
+        revision = eligible[family]
         def destination(entry):
             return ROOT / ('licenses/' + family + '/OFL.txt' if entry['name'] == 'OFL.txt' else 'fonts/' + entry['name'])
 

@@ -12,6 +12,12 @@ self_update.check_duration = "24h"
 minimum_release_age = "24h"
 # Mise uses time since last access, independently of installed versions.
 cache_prune_age = "14d"
+# Only the Rustup-aware cleanup may retire host Rust toolchains.
+prune.exclude = ["rust"]
+
+[settings.github]
+credential_command = 'sh "$HOME/.config/mise/scripts/mise-github-credential.sh"'
+oauth_export_env = ""
 
 [settings.url_replacements]
 # Blender’s official mirror service handles downloads when the primary CDN rejects them.
@@ -27,8 +33,8 @@ AGY_CLI_DISABLE_AUTO_UPDATE = "true"
 
 [tools]
 7zip = "latest"
-node = { version = "latest", postinstall = 'sh "$HOME/.config/mise/scripts/update-bundled-manager.sh" node "$MISE_TOOL_INSTALL_PATH"' }
-python = { version = "latest", postinstall = 'sh "$HOME/.config/mise/scripts/update-bundled-manager.sh" python "$MISE_TOOL_INSTALL_PATH"' }
+node = "latest"
+python = "latest"
 bun = "latest"
 # Keep rustup's fallback correct when the previous global toolchain is pruned.
 rust = { version = "latest", postinstall = '"$HOME/.cargo/bin/rustup" default "${MISE_TOOL_INSTALL_PATH##*/}"' }
@@ -88,6 +94,9 @@ backplane_native = true
 host_maintenance = true
 
 # Schedule host packages, desktop apps, and mise itself independently of shells.
+[bootstrap.macos]
+command_line_tools = true
+
 [bootstrap.macos.launchd.agents.mise-maintenance]
 program = "~/.local/bin/mise"
 args = ["exec", "--", "python", "{{ env.HOME }}/.config/mise/scripts/maintenance.py", "--scheduled"]
@@ -158,7 +167,7 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 
 # Global shell checkouts; update only by fast-forward and preserve local edits.
 [bootstrap.repos]
-"~/.config/mise" = { url = "https://github.com/trevordcampbell/mise-setup.git", ref = "main" }
+"~/.config/mise" = { url = "https://github.com/trevordcampbell/mise-setup.git", ref = "verified" }
 "~/.oh-my-zsh" = { url = "https://github.com/ohmyzsh/ohmyzsh.git", ref = "master" }
 "~/.oh-my-zsh/custom/plugins/zsh-autosuggestions" = { url = "https://github.com/zsh-users/zsh-autosuggestions", ref = "master" }
 "~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting" = { url = "https://github.com/zsh-users/zsh-syntax-highlighting.git", ref = "master" }
@@ -313,3 +322,10 @@ flag "--verbose" help="Stream scanner output"
 flag "--json" help="Print the structured report"
 '''
 run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --security'
+
+[tasks."maintenance:sbom"]
+raw = true
+quiet = true
+description = "Export a CycloneDX inventory of active global tools to stdout"
+dir = "~"
+run = '"$HOME/.local/bin/mise" -C "$HOME" sbom'

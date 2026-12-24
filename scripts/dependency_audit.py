@@ -225,7 +225,7 @@ def scanner_rows(scanner, scratch, paths, env, log, errors):
     return rows
 
 
-def scan(mise, home, env, log, *, persist_reviews=None):
+def scan(mise, home, env, log, *, persist_reviews=None, defer_reviews=False):
     def mise_output(*args):
         proc = subprocess.run([mise, '-C', home, *args], cwd=home, env=env, text=True, capture_output=True, timeout=30)
         if proc.returncode:
@@ -311,7 +311,8 @@ def scan(mise, home, env, log, *, persist_reviews=None):
               'inventory_cache': {'reused':hits, 'scanned':len(roots)-hits}}
     if errors:
         report.update(state='failed', error=' / '.join(errors))
-    audit_reviews.apply_local(report, home / '.local/state/mise/maintenance' / audit_reviews.REVIEW_FILE, persist=persist_reviews)
+    if not defer_reviews:
+        audit_reviews.apply_local(report, home / '.local/state/mise/maintenance' / audit_reviews.REVIEW_FILE, persist=persist_reviews)
     return report
 
 

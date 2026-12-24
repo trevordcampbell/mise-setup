@@ -1,6 +1,4 @@
-"""Exercise the bootstrap plan and both real bundle repairs on a disposable Mac home."""
-import base64
-import hashlib
+"""Exercise the bootstrap plan and current interpreter bundles on a disposable Mac home."""
 import json
 import os
 from pathlib import Path
@@ -33,7 +31,7 @@ def smoke(mise):
                'MISE_SELF_UPDATE_AUTO': 'false', 'MISE_TOOL_UPDATE_GLOBAL_AUTO': 'false'}
         api = {'GITHUB_TOKEN': os.environ['GITHUB_TOKEN']} if os.environ.get('GITHUB_TOKEN') else {}
         # The manifest manages its own origin. Model the checkout created by --adopt.
-        run(['git', '-C', cfg, 'init', '-q', '-b', 'main'], env)
+        run(['git', '-C', cfg, 'init', '-q', '-b', 'verified'], env)
         run(['git', '-C', cfg, 'remote', 'add', 'origin', 'https://github.com/trevordcampbell/mise-setup.git'], env)
         run(['git', '-C', cfg, 'add', '.'], env)
         run(['git', '-C', cfg, '-c', 'user.name=Restore test', '-c', 'user.email=test@localhost',
@@ -60,59 +58,48 @@ def smoke(mise):
                 print('Machine-local package exclusion verified.', flush=True)
             finally:
                 local.unlink()
-        stages = [('python', '3.15.2', '26.2.2', '26.3'), ('node', '26.13.1', '11.20.0', '11.21.3')]
-        tools = tomllib.loads((cfg / 'config.toml').read_text())['tools']
-        downloads = root / 'download-shim'
-        downloads.mkdir()
-        fake_curl = downloads / 'curl'
-        runtime_home = root / 'runtime-home'
-        runtime_home.mkdir()
-        for tool, runtime, before, after in stages:
-            prefix = root / tool
-            run([mise, 'install-into', f'core:{tool}@{runtime}', prefix], dict(env, HOME=str(runtime_home), **api))
-            query = ([prefix/'bin/python3', '-I', '-c', 'from importlib.metadata import version; print(version("pip"))']
-                     if tool == 'python' else [prefix/'bin/node', prefix/'lib/node_modules/npm/bin/npm-cli.js', '--version'])
-            hook_env = dict(env, MISE_TOOL_INSTALL_PATH=str(prefix))
-            hook = ['/bin/sh', '-ec', tools[tool]['postinstall']]
-            shadow_env = dict(hook_env, PATH=f'{downloads}:{env["PATH"]}')
-            if tool == 'python':
-                actual = run([prefix/'bin/python3', '-I', '-c', 'import sys; print(sys.prefix)'], env).stdout.strip()
-                if Path(actual).resolve() != prefix:
-                    raise RuntimeError('The disposable Python prefix is not isolated')
-            if run(query, env).stdout.strip() != before:
-                # Stock runtime rebuilds may bundle a different manager. Recreate
-                # the original affected pair only inside this disposable install.
-                if tool == 'python':
-                    url = ('https://files.pythonhosted.org/packages/3f/06/'
-                           '3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl')
-                    checksum = 'fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70'
-                    algorithm = 'sha256'
-                    install = [prefix/'bin/python3', '-Im', 'pip', 'install', '--prefix', prefix, '--no-index', '--no-deps']
+            # Exercise on_change on a private file only. No host settings.
+            sample, events = root / 'marker', root / 'changes'
+            try:
+                for value in ('one', 'one', 'two'):
+                    local.write_text(f'[bootstrap.files."{sample}"]\ncontent = "{value}"\n'
+                                     f'on_change = \'echo changed >> "{events}"\'\n')
+                    run([mise, 'bootstrap', 'files', 'apply', '-y'], env)
+                if events.read_text().splitlines() != ['changed', 'changed']:
+                    raise RuntimeError('on_change should run only for created or changed files')
+                print('Temporary on_change hook ran twice across three applies.', flush=True)
+            finally:
+                local.unlink(missing_ok=True)
+        # Exercise the exact global runtime requests without installing desktop
+        # packages, agents, or the remaining tools in this disposable home.
+        manifest = tomllib.loads((cfg / 'config.toml').read_text())
+        requests = manifest['tools']
+        assert requests['node'] == requests['python'] == 'latest'
+        assert manifest['bootstrap']['macos']['command_line_tools']
+        run([mise, 'bootstrap', 'macos', 'command-line-tools', 'apply', '--dry-run'], env)
+        runtime_env = dict(env, **api)
+        run([mise, 'install', 'node@latest', 'python@latest', '-y'], runtime_env)
+        def versions():
+            out = {}
+            for name in ('python', 'node'):
+                binary = Path(run([mise, 'which', name], runtime_env).stdout.strip())
+                prefix = Path(run([mise, 'where', name], runtime_env).stdout.strip()).resolve()
+                assert binary.resolve().is_relative_to(home / '.local/share/mise/installs')
+                assert binary.resolve().is_relative_to(prefix)
+                out[name] = run([binary, '--version'], env).stdout.strip()
+                if name == 'python':
+                    out['pip'] = run([binary, '-I', '-m', 'pip', '--version'], env).stdout.split()[1]
                 else:
-                    url = 'https://registry.npmjs.org/npm/-/npm-11.20.0.tgz'
-                    checksum = base64.b64decode('dF3EDFwbYN+N5RUip+ZYDe0NeURK5BgqKOcvT1iNtUYhTMTl0FwWhBuXrS7KtXyduqyTMS5aaQaregnHDAxNgw==').hex()
-                    algorithm = 'sha512'
-                    install = [*query[:-1], 'install', '--global', '--prefix', prefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund']
-                artifact = root / url.rsplit('/', 1)[-1]
-                run(['curl', '-qfsSL', '--max-time', '90', '-o', artifact, url], env)
-                if hashlib.new(algorithm, artifact.read_bytes()).hexdigest() != checksum:
-                    raise RuntimeError('Invalid checksum for the original manager fixture')
-                run([*install, artifact], env)
-                if run(query, env).stdout.strip() != before:
-                    raise RuntimeError(f'Could not prepare {tool} bundle {before}')
-            fake_curl.write_text('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\nprintf corrupt > "$2"\n')
-            fake_curl.chmod(0o755)
-            rejected = run(hook, shadow_env, check=False)
-            if not rejected.returncode or run(query, env).stdout.strip() != before:
-                raise RuntimeError(f'{tool} accepted a corrupt download or changed the original manager')
-            run(hook, hook_env)
-            if run(query, env).stdout.strip() != after:
-                raise RuntimeError(f'{tool} failed to install its verified bundle')
-            fake_curl.write_text('#!/bin/sh\nexit 97\n')
-            run(hook, shadow_env)
-            if run(query, env).stdout.strip() != after:
-                raise RuntimeError(f'Repeated {tool} hook changed the bundle')
-            print(f'{tool} {runtime}: rejected corrupt bytes, updated to {after}, repeat run skipped download.', flush=True)
+                    npm = prefix/'lib/node_modules/npm/bin/npm-cli.js'
+                    out['npm'] = run([binary, npm, '--version'], env).stdout.strip()
+            if not all(out.values()):
+                raise RuntimeError('An installed runtime or bundled manager returned no version')
+            return out
+        first = versions()
+        run([mise, 'install', 'node@latest', 'python@latest', '-y'], runtime_env)
+        if versions() != first:
+            raise RuntimeError('Repeated install changed the selected runtime or bundled manager')
+        print('Current bundles and repeat install verified.', first, flush=True)
 
 
 if __name__ == '__main__':

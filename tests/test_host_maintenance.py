@@ -53,11 +53,14 @@ class HostMaintenanceTests(unittest.TestCase):
             vars=dict(host_maintenance=True), bootstrap=dict(packages=dict.fromkeys(names, 'latest'))
         )
         rows = [
-            {'package': 'a'},
-            {'package': 'b'},
-            {'package': 'c', 'desired_state': 'absent'},
-            {'package': 'other'},
+            {'package': 'a', 'state':'installed'},
+            {'package': 'b', 'state':'missing'},
+            {'package': 'c', 'desired_state': 'absent', 'state':'absent'},
+            {'package': 'other', 'state':'installed'},
         ]
+        local = self.home/'.config/mise/config.local.toml'
+        local.parent.mkdir(parents=True)
+        local.write_text('[bootstrap.packages]\n"brew-cask:d" = { skip = true }\n')
         status = json.dumps({'brew-cask': {'packages': rows}})
         with patch.object(
             support.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=status)
@@ -225,3 +228,96 @@ class HostMaintenanceTests(unittest.TestCase):
                 elif not fast:
                     command.assert_not_called()
                 self.assertTrue((self.home / ('last-fast.json' if fast else 'last-security.json')).exists())
+
+    def test_success_exit_with_a_failed_row_blocks_all_cleanup(self):
+        config = dict(vars=dict(host_maintenance=True), bootstrap=dict(packages={
+            'brew-cask:tap/vendor/codexbar': 'latest', 'brew-cask:good': 'latest', 'brew:lib': 'latest'}))
+        response = {'brew-cask': {'packages': [
+            dict(package='codexbar',state='error',reason='rate limited'),
+            dict(package='good',state='installed')]},
+            'brew': {'packages': [dict(package='lib',state='installed')]}}
+        proc = SimpleNamespace(returncode=0,stdout=json.dumps(response))
+        with patch.object(support.subprocess,'run',return_value=proc), \
+                patch.object(cleanup,'run',return_value=str(self.home/'Library/Caches/mise')) as invoked, \
+                patch.object(cleanup,'remove_archives') as remove:
+            with self.assertRaisesRegex(support.IncompleteInventory, 'codexbar.*rate limited') as raised:
+                cleanup.cleanup('mise',self.home,self.home,{},config,True)
+            self.assertEqual(raised.exception.confirmed,{'brew-cask:good':'latest'})
+            remove.assert_not_called()
+            invoked.assert_called_once()
+            response['brew-cask']['packages'].pop(0)
+            proc.stdout = json.dumps(response)
+            with self.assertRaisesRegex(support.IncompleteInventory, 'no status'):
+                support.live_packages('mise',self.home,{},config)
+
+    def test_disabled_package_excluded_from_snapshot(self):
+        override = self.home/'.config/mise/config.local.toml'
+        override.parent.mkdir(parents=True)
+        override.write_text('[bootstrap.packages]\n"brew-cask:music" = { skip = true }\n')
+        manifest = dict(vars=dict(host_maintenance=True), bootstrap=dict(packages={
+            'brew-cask:music':'latest','brew:git':'latest'}))
+        filtered = support.selected_manifest(self.home,manifest)
+        self.assertEqual(list(filtered['bootstrap']['packages']),['brew:git'])
+        self.assertEqual(len(manifest['bootstrap']['packages']),2)
+
+    def test_audits_overlap_and_keep_log_output_separate(self):
+        import io
+        barrier = threading.Barrier(2,timeout=4)
+        output = io.StringIO()
+        def audit(log,console):
+            barrier.wait()
+            log.write('version check\n')
+            return {'state':'clear'}
+        def scan(mise,home,env,log,**kwargs):
+            barrier.wait()
+            log.write('dependency scan\n')
+            return {'state':'clear','owners':{}}
+        stages = {}
+        def stage(name, action):
+            stages[name] = action()
+        with patch.object(m,'audit_tools',side_effect=audit), patch.object(m.dependency_audit,'scan',side_effect=scan):
+            m.run_audits(stage,output,Mock())
+        self.assertEqual(output.getvalue(), 'version check\ndependency scan\n')
+        self.assertEqual(list(stages),['audit','dependency-audit'])
+
+    def test_health_distinguishes_latest_scan_from_scheduler(self):
+        def report(origin,day,count,state='clear'):
+            return dict(finished_at=f'2026-12-{day}T00:00:00+00:00', origin=origin,results={
+                'audit': {'state':state,'vulnerabilities':[]},
+                'dependency-audit':{'state':state,'match_count':count}})
+        with patch.object(m,'STATE',self.home), patch.object(m,'health',side_effect=lambda:dict(state='healthy',checks={})):
+            console=Mock(json_output=True)
+            (self.home/'last-run.json').write_text(json.dumps(report('scheduled',11,90)))
+            (self.home/'last-check.json').write_text(json.dumps(report('preview',12,89)))
+            (self.home/'last-security.json').write_text(json.dumps(report('security',13,87)))
+            self.assertEqual(m.show_health(console),0)
+            newest=json.loads(console.say.call_args.args[0])
+            self.assertEqual(newest['latest_security_assessment']['origin'],'security')
+            self.assertEqual(newest['latest_dependency_audit']['match_count'],87)
+            (self.home/'last-check.json').write_text(json.dumps(report('preview',14,0,'failed')))
+            self.assertEqual(m.show_health(console),1)
+            failed=json.loads(console.say.call_args.args[0])
+            self.assertEqual(failed['latest_dependency_audit']['match_count'],87)
+            self.assertIn('security-scan',failed['checks'])
+
+    def test_credential_helper_only_uses_gh_for_github_and_handles_first_boot(self):
+        import subprocess
+        helper = Path(__file__).resolve().parents[1]/'scripts/mise-github-credential.sh'
+        def invoke(host):
+            return subprocess.check_output(['sh',str(helper)],env={
+                'HOME':str(self.home),'PATH':'/bin:/usr/bin','MISE_CREDENTIAL_HOST':host},text=True)
+        self.assertEqual(invoke('github.com'),'')
+        cli=self.home/'.local/share/mise/installs/gh/latest/gh_fixture_macOS_arm64/bin/gh'
+        cli.parent.mkdir(parents=True)
+        cli.write_text('#!/bin/sh\ntest "$GH_PROMPT_DISABLED" = 1 && echo "$@"\n')
+        cli.chmod(0o700)
+        self.assertEqual(invoke('other.invalid'),'')
+        self.assertEqual(invoke('github.com').strip(),'auth token --hostname github.com')
+
+    def test_fast_mode_stops_if_mise_update_fails(self):
+        command=Mock(side_effect=RuntimeError('updater unavailable'))
+        args=SimpleNamespace(fast=True,security=False,apply=False)
+        with patch.object(m,'STATE',self.home),patch.object(m,'snapshot',return_value={}):
+            self.assertEqual(m.focused_run(args,Mock(),command,Mock()),1)
+        command.assert_called_once()
+        self.assertEqual(json.loads((self.home/'last-fast.json').read_text())['results']['tools']['state'],'blocked')

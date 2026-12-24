@@ -2,6 +2,8 @@
 """Update this Mac's global Mise tools, packages and desktop apps."""
 import argparse
 import codecs
+from concurrent.futures import ThreadPoolExecutor
+import io
 from datetime import datetime, timezone, timedelta
 import fcntl
 from functools import partial
@@ -144,6 +146,8 @@ def outcome(result):
     state = result['state']
     if state in ('failed', 'interrupted'):
         return '✗', failure_detail(result), '31'
+    if state == 'blocked':
+        return '↷', result['detail'], '33'
     if state == 'warning':
         return '!', result['detail'], '33'
     if state in ('healthy', 'success', 'checked') and result.get('detail'):
@@ -313,6 +317,8 @@ class Console:
                             and not vendor and 'installed app is running and updates itself' in messages)
             if state in ('failed', 'interrupted'):
                 failures.append(f"{title}: {failure_detail(result)}")
+            elif state == 'blocked':
+                waiting.append(f"{title} — {result['detail']}")
             elif self_updating:
                 if self.verbose:
                     notes.append(f'{title} uses its own updater while open.')
@@ -386,7 +392,10 @@ class Console:
         else:
             title, color = title + ' complete', '32'
         self.say(self.paint(title, '1;' + color) + (f'  {elapsed:.1f}s' if elapsed is not None else ''))
-        counts = [plural(len(results) - len(failures), 'step') + ' completed', plural(len(failures), 'error')]
+        blocked = sum(row['state'] == 'blocked' for row in results.values())
+        counts = [plural(len(results) - len(failures) - blocked, 'step') + ' completed', plural(len(failures), 'error')]
+        if blocked:
+            counts.append(f'{blocked} skipped')
         if audit.get('state') in ('clear', 'advisories'):
             counts.append(plural(len(security), 'advisory', 'advisories'))
         elif report.get('origin') == 'fast':
@@ -962,7 +971,7 @@ def entity(name, value, kind='version', **details):
 
 
 def snapshot(name):
-    config = tomllib.loads(CONFIG.read_text())
+    config = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))
     if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift', 'package-previews', 'cleanup'):
         return {}  # These stages do not change installed versions.
     if name == 'mise':
@@ -1206,7 +1215,7 @@ def preview_result(name, text, before):
 
 def inventory():
     """Observed host state; failures remain explicit and never imply removal."""
-    config = tomllib.loads(CONFIG.read_text())
+    config = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))
     stages = ['mise', 'tools', 'brew', 'shell-repositories', 'shell-completions', 'variable-fonts', 'marktext']
     if config.get('vars', {}).get('pymol_native'):
         stages.append('pymol')
@@ -1884,32 +1893,59 @@ def health():
         return {'state': 'healthy', 'detail': f'{age / 3600:.1f} hours ago', 'finished_at': report['finished_at']}
     check('scheduled-freshness', freshness)
     if CONFIG.is_file() and tomllib.loads(CONFIG.read_text()).get('vars', {}).get('host_maintenance'):
-        check('package-previews', lambda: host_cleanup.package_check(MISE, HOME, STATE, ENV))
+        check('package-previews', lambda: host_cleanup.health_preview(
+            MISE, HOME, STATE, ENV, tomllib.loads(CONFIG.read_text())))
     return {'state': 'healthy' if all(c['state'] == 'healthy' for c in checks.values()) else 'attention-needed', 'checked_at': now(), 'checks': checks}
+
+
+def latest_security_assessment():
+    """Keep a successful assessment visible if a later attempt was incomplete."""
+    attempts = [load_report(STATE / name) or {} for name in (
+        'last-run.json', 'last-check.json', 'last-security.json', 'last-completed-scan.json',
+        'last-completed-security.json')]
+    attempts = [item for item in attempts if item.get('finished_at')]
+    attempts.sort(key=lambda item: item['finished_at'], reverse=True)
+    complete = next((item for item in attempts if complete_assessment(item)), {})
+    incomplete = attempts[0] if attempts and not complete_assessment(attempts[0]) else {}
+    return complete, incomplete
+
+
+def complete_assessment(item):
+    return (complete_dependency_scan(item) and
+            item.get('results', {}).get('audit', {}).get('state') in ('advisories', 'clear'))
 
 
 def show_health(console):
     report = health()
-    latest = load_report(STATE / 'last-run.json') or {}
+    # Keep legacy full-run data separate for consumers of the original JSON.
+    last_update = load_report(STATE / 'last-run.json') or {}
+    if last_update.get('results', {}).get('audit'):
+        report['latest_update_audit'] = last_update['results']['audit']
+    latest, incomplete = latest_security_assessment()
     audit = latest.get('results', {}).get('audit')
-    if audit:
-        report['latest_update_audit'] = audit
-    deps = latest.get('results', {}).get('dependency-audit', {})
-    if deps:
+    deps = latest.get('results', {}).get('dependency-audit')
+    if latest:
+        report['latest_security_assessment'] = dict(origin=latest.get('origin'), finished_at=latest['finished_at'],
+            audit=audit, dependency_matches=deps.get('match_count'))
         report['latest_dependency_audit'] = {k: deps[k] for k in ('state', 'match_count', 'error') if k in deps}
+    if incomplete or not latest:
+        report['checks']['security-scan'] = dict(state='warning', detail=(
+            'Latest assessment incomplete. Run mise run maintenance:security to retry.' if incomplete
+            else 'No completed security assessment. Run mise run maintenance:security.'))
+        report['state'] = 'attention-needed'
     if console.json_output:
         console.say(json.dumps(report, indent=2), force=True)
     else:
         console.say('Automatic update health: ' + report['state'])
         for name, result in report['checks'].items():
             console.say(f"  {'✓' if result['state'] == 'healthy' else '✗'} {name}: {result['detail']}")
-        if audit:
-            detail = (plural(len(audit['vulnerabilities']), 'advisory', 'advisories')
-                      if audit.get('state') in ('clear', 'advisories') else 'audit incomplete')
-            console.say(f'Last update security audit  {detail}' + (' · mise run maintenance:status' if audit['state'] != 'clear' else ''))
-        if deps:
-            detail = 'scan incomplete' if deps['state'] in ('failed', 'interrupted') else plural(deps['match_count'], 'match', 'matches')
-            console.say(f'Last dependency audit  {detail} · mise run maintenance:dependencies')
+        if latest:
+            stamp = datetime.fromisoformat(latest['finished_at']).astimezone().strftime('%Y-%m-%d %H:%M %Z')
+            console.say(f"Last complete security assessment · {latest.get('origin', 'update')} · {stamp}")
+            console.say('  ' + plural(len(audit.get('vulnerabilities', [])), 'advisory', 'advisories')
+                        + ' · ' + plural(deps.get('match_count', 0), 'dependency match', 'dependency matches'))
+            if audit.get('vulnerabilities') or deps.get('match_count'):
+                console.say('  Review findings with mise run maintenance:dependencies')
     return 0 if report['state'] == 'healthy' else 1
 
 
@@ -2375,6 +2411,36 @@ def show_history(console, limit):
             console.say(f"{local}  {report['origin']:9} {report['state']:11} {changes} · {between} between runs · {errors}{audit_status}")
     return 0
 
+def run_audits(stage, log, console):
+    """Run independent lookups concurrently, with separate logs and serial reporting."""
+    messages = io.StringIO()
+
+    def collect():
+        start = time.monotonic()
+        result = dependency_audit.scan(MISE, HOME, ENV, messages, defer_reviews=True)
+        result['scan_seconds'] = round(time.monotonic() - start, 3)
+        return result
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='inventory') as pool:
+        pending = pool.submit(collect)
+        stage('audit', lambda: audit_tools(log, console))
+
+        def finish():
+            try:
+                result = pending.result()
+                if result.get('owners'):
+                    # Only publish review transitions after the background scan has completed.
+                    audit_reviews.apply_local(result, STATE / audit_reviews.REVIEW_FILE, persist=atomic_write)
+                return result
+            finally:
+                log.write(messages.getvalue())
+        stage('dependency-audit', finish)
+
+
+def blocked_tools():
+    return dict(state='blocked', detail='Mise self-update failed. Retry after resolving the error.')
+
+
 def focused_run(args, console, command, log):
     mode = 'fast' if args.fast else 'security'
     report = dict(
@@ -2415,16 +2481,14 @@ def focused_run(args, console, command, log):
 
     if args.fast:
         stage('mise', lambda: command([MISE, 'self-update', '-y', '--no-plugins'], log, timeout=600))
-    if args.fast or args.apply:
+    if 'mise' in report['errors']:
+        stage('tools', blocked_tools)
+    elif args.fast or args.apply:
         options = ['--vulnerable'] if args.security else []
         stage('tools', lambda: command([MISE, 'upgrade', '--global', *options, '-y'], log))
         stage('shell-completions', lambda: refresh_completions(command, log))
     if args.security:
-        stage('audit', lambda: audit_tools(log, console))
-        stage(
-            'dependency-audit',
-            lambda: dependency_audit.scan(MISE, HOME, ENV, log, persist_reviews=atomic_write),
-        )
+        run_audits(stage, log, console)
         changes = compare_dependency_matches(load_report(STATE / 'last-run.json') or {}, report)
         if changes is not None:
             report['dependency_match_changes'] = changes
@@ -2437,6 +2501,8 @@ def focused_run(args, console, command, log):
     atomic_write(STATE / f'last-{mode}.json', text)
     if complete_dependency_scan(report):
         atomic_write(STATE / 'last-completed-scan.json', text)
+    if complete_assessment(report):
+        atomic_write(STATE / 'last-completed-security.json', text)
     console.summary(report)
     return int(bool(report['errors']))
 
@@ -2666,16 +2732,6 @@ def dispatch(argv, scratch):
             managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
             automatic = args.scheduled and managed
             if not args.check:
-                # A fresh process reads the pulled manifest before applying it.
-                # Native packages use their guarded per-package stages below.
-                # Reloading our own LaunchAgent would interrupt this process.
-                # Dotfiles (including their font hook) have a dedicated stage.
-                # Run desktop app and completion hooks after upgrading tools.
-                skip = 'packages,dotfiles'
-                if args.scheduled:
-                    skip += ',macos-launchd-agents'
-                setup_env = dict(ENV, HOST_MAINTENANCE_POST_UPGRADE='1')
-                step('setup', lambda: command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env))
                 def update_mise():
                     if automatic:
                         try:
@@ -2686,6 +2742,19 @@ def dispatch(argv, scratch):
                             pass  # Use the regular update on an inconclusive check.
                     return command([MISE, 'self-update', '-y', '--no-plugins'], log, timeout=600)
                 step('mise', update_mise)
+                # A fresh process reads the pulled manifest before applying it.
+                # Native packages use their guarded per-package stages below.
+                # Reloading our own LaunchAgent would interrupt this process.
+                # Dotfiles (including their font hook) have a dedicated stage.
+                # Run desktop app and completion hooks after upgrading tools.
+                skip = 'packages,dotfiles'
+                if args.scheduled:
+                    skip += ',macos-launchd-agents'
+                setup_env = dict(ENV, HOST_MAINTENANCE_POST_UPGRADE='1')
+                if 'mise' in report['errors']:
+                    step('setup', blocked_tools)
+                else:
+                    step('setup', lambda: command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env))
             else:
                 step('mise', lambda: command([MISE, 'version', '--json'], log))
             def global_tools():
@@ -2703,7 +2772,7 @@ def dispatch(argv, scratch):
                     command([MISE, 'upgrade', '--global', '--dry-run'], log, timeout=120)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                     return {'state': 'checked', 'plan_issues': [f'Could not check global tool release-age holds: {error}']}
-            step('tools', global_tools)
+            step('tools', blocked_tools if 'mise' in report['errors'] else global_tools)
             manifest = tomllib.loads(CONFIG.read_text())
             packages = manifest['bootstrap']['packages']
             if managed and not report.get('interrupted'):
@@ -2713,15 +2782,15 @@ def dispatch(argv, scratch):
                     def failed_packages(message=str(error)):
                         raise RuntimeError(f'Cannot resolve effective packages: {message}')
                     step('package-previews',failed_packages)
-                    packages = {}
+                    packages = getattr(error, 'confirmed', {})
             # Only metadata overlaps the independent OSV checks. Bundle checks,
             # mounts and installs always run on the main thread, in manifest order.
             pending = scratch['stack'].enter_context(maintenance_support.metadata(
                 packages, VENDOR_APPS if managed and not report.get('interrupted') else {}, vendor_release))
-            step('audit', lambda: audit_tools(log, console))
-            step('dependency-audit', lambda: dependency_audit.scan(MISE, HOME, ENV, log, persist_reviews=atomic_write))
+            if not report.get('interrupted'):
+                run_audits(step, log, console)
             if 'rust' in tomllib.loads(CONFIG.read_text()).get('tools', {}):
-                step('rustup', lambda: command([HOME / '.cargo/bin/rustup', 'check'] if args.check else [HOME / '.cargo/bin/rustup', 'self', 'update'], log, timeout=600))
+                step('rustup', blocked_tools if 'mise' in report['errors'] else lambda: command([HOME / '.cargo/bin/rustup', 'check'] if args.check else [HOME / '.cargo/bin/rustup', 'self', 'update'], log, timeout=600))
 
             if not args.check:
                 step('shell-completions', lambda: refresh_completions(command,log))
@@ -2767,7 +2836,9 @@ def dispatch(argv, scratch):
                 scratch['root'] = None
             previous_cleanup = STATE/'last-cleanup.json'
             due = not previous_cleanup.exists() or time.time()-previous_cleanup.stat().st_mtime > 7*86400
-            if automatic and due and not report['errors']:
+            if 'package-previews' in report['errors'] and not args.check:
+                step('cache', lambda: dict(state='blocked', detail='Cleanup requires a complete package inventory.'))
+            elif automatic and due and not report['errors']:
                 def weekly():
                     info = host_cleanup.cleanup(MISE,HOME,STATE,ENV,manifest,True)
                     atomic_write(previous_cleanup,json.dumps(info,indent=2)+'\n')
@@ -2795,6 +2866,8 @@ def dispatch(argv, scratch):
             if changes is not None:
                 report['dependency_match_changes'] = changes
             save_report(report, args.scheduled)
+            if complete_assessment(report):
+                atomic_write(STATE / 'last-completed-security.json', json.dumps(report, indent=2) + '\n')
             console.summary(report)
             return 130 if report.get('interrupted') else 1 if report['errors'] else 0
 
