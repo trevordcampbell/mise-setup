@@ -1,0 +1,58 @@
+name: Merge verified action updates
+on:
+  workflow_run:
+    workflows: ["Verify bootstrap setup"]
+    types: [completed]
+    branches: ["dependabot/github_actions/**"]
+
+permissions: {}
+
+jobs:
+  validate:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pins.outputs.number }}
+      head: ${{ steps.pins.outputs.head }}
+    steps:
+      # Only the trusted default branch. Never check out or run the PR here.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check-action-update.py
+
+  merge:
+    needs: validate
+    if: needs.validate.outputs.number != '' && needs.validate.outputs.head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Merge just the checked revision and verify the resulting main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.validate.outputs.number }}
+          HEAD_SHA: ${{ needs.validate.outputs.head }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --method PUT "$repo/pulls/$NUMBER/merge" \
+            -f sha="$HEAD_SHA" -f merge_method=squash | jq -e '.merged == true'
+          # A merge by GITHUB_TOKEN does not itself start push workflows.
+          gh workflow run verify.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -273,9 +273,17 @@ git commit -m "Update host setup"
 git push origin main
 ```
 
-Only a successful push workflow on the latest `main` revision promotes it. The write job runs separately after Linux and macOS verification. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. Re-run the verification jobs if the runner was unavailable. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
+Only a successful push or explicitly dispatched verification on the latest `main` revision promotes it. The write job runs separately after Linux and macOS verification. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. Re-run the verification jobs if the runner was unavailable. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
 
 To undo a released change, use a clean development checkout on `main`. Choose a previously verified full SHA from `git tag --list 'verified-*'`. Run `sh scripts/rollback-verified.sh FULL_SHA`, review the resulting commit and push it to `main` for the same verification. This restores the tracked configuration tree in a new commit. It leaves application data, installed versions and local preferences alone.
+
+## GitHub Actions updates
+
+Dependabot checks for action releases every day at 05:17 Toronto time. Routine releases have a one-day cooldown and share a pull request. Keep each external action on a full commit SHA with a full version comment, e.g. `owner/action@<40-character SHA> # v1.2.3`.
+
+After Linux and macOS pass, a separate job reads the proposed files as data. It accepts only changes to existing pins that match each publisher’s latest stable release, including major releases. It checks the PR author, repository, tested revision and target branch. Changes to commands, permissions, action names, other files, or stale revisions require review. Job credentials come from GitHub. No personal access token is needed.
+
+The merge job checks the current base and merges only the tested head. It explicitly starts verification on `main` because GitHub suppresses push workflows for merges performed with the workflow token. Both platforms must pass again before the Mac can pick up the new revision. If a hosted runner times out before starting, retry the cancelled job. To retry verification of a merged change, run `gh workflow run verify.yml --ref main`.
 
 ## GitHub authentication
 
