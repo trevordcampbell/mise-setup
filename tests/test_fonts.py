@@ -47,6 +47,20 @@ class FontSyncTests(unittest.TestCase):
             self.assertEqual(fonts.synchronize()['state'], 'current')
             fetch.assert_not_called()
 
+    def test_unchanged_index_avoids_api_listing_and_revalidates_damage(self):
+        with patch.object(fonts, 'api', side_effect=self.responses), patch.object(fonts,'fetch',return_value=self.data):
+            fonts.synchronize()
+        index = self.root / 'verified-families.json'
+        inode = index.stat().st_ino
+        with patch.object(fonts,'api',side_effect=self.responses[:1]):
+            fonts.synchronize()
+        self.assertEqual(index.stat().st_ino, inode)
+        index.write_text('[]')
+        with patch.object(fonts,'api',side_effect=self.responses) as api:
+            fonts.synchronize()
+        self.assertEqual(api.call_count,2)
+        self.assertNotEqual(index.read_text(),'[]')
+
     def test_unexpected_paths_and_missing_styles_are_rejected(self):
         for name in ['../Test.ttf', 'Other[wght].ttf']:
             entries = [*self.entries, {'name': name, 'type': 'file', 'sha': 'a' * 40}]

@@ -15,9 +15,9 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import advisory_fixes, audit_reviews
+    from . import advisory_fixes, audit_reviews, inventory_cache
 else:
-    import advisory_fixes, audit_reviews
+    import advisory_fixes, audit_reviews, inventory_cache
 
 PUBLIC_REGISTRIES = {'registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'}
 REGISTRY_SOURCE = re.compile(
@@ -235,6 +235,9 @@ def scan(mise, home, env, log, *, persist_reviews=None):
     store = (Path(env.get('XDG_DATA_HOME') or home / '.local/share') / 'mise/installs').resolve()
     cargo_home = Path(env.get('CARGO_HOME') or home / '.cargo')
     roots, owners, staged, errors = {}, {}, {}, []
+    scanner = mise_output('which', 'osv-scanner')
+    hits = 0
+    cache = home / 'Library/Caches/mise/maintenance-inventory'
     with tempfile.TemporaryDirectory(prefix='mise-dependency-audit-') as tmp:
         scratch = Path(tmp).resolve()
         evidence_dir = scratch / 'inputs'
@@ -261,7 +264,9 @@ def scan(mise, home, env, log, *, persist_reviews=None):
                 dest = evidence_dir / str(len(owners))
                 dest.mkdir()
                 try:
-                    sources, problems = stage_evidence(root, dest, cargo_home)
+                    sources, problems, hit = inventory_cache.cached_stage(
+                        cache, root, dest, cargo_home, scanner, __file__, stage_evidence)
+                    hits += int(hit)
                     staged.update({path: (owner, *source) for path, source in sources.items()})
                     errors.extend(f'{owner}: {issue}' for issue in problems)
                 except Exception as error:
@@ -269,7 +274,6 @@ def scan(mise, home, env, log, *, persist_reviews=None):
 
         rows = []
         if roots:
-            scanner = mise_output('which', 'osv-scanner')
             rows = scanner_rows(scanner, scratch, [*dict.fromkeys(roots.values()), evidence_dir], env, log, errors)
         summarize_sources(rows, roots, staged, owners)
         affected = [key for key in roots if owners[key]['findings']]
@@ -303,7 +307,8 @@ def scan(mise, home, env, log, *, persist_reviews=None):
     count = sum(len(row['findings']) for row in owners.values())
     limited = any(row['coverage'] != 'inventory found' for row in owners.values())
     state = 'advisories' if count else 'limited' if limited else 'clear'
-    report = {'state': state, 'owners': owners, 'match_count': count}
+    report = {'state': state, 'owners': owners, 'match_count': count,
+              'inventory_cache': {'reused':hits, 'scanned':len(roots)-hits}}
     if errors:
         report.update(state='failed', error=' / '.join(errors))
     audit_reviews.apply_local(report, home / '.local/state/mise/maintenance' / audit_reviews.REVIEW_FILE, persist=persist_reviews)

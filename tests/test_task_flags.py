@@ -16,7 +16,10 @@ class TaskFlagsTests(unittest.TestCase):
     def test_help_and_forwarding_use_the_same_flags(self):
         tasks = tomllib.loads((ROOT / 'config.toml').read_text())['tasks']
         cases = {
-            'maintenance:update': ([], ['--verbose', '--json']),
+            'maintenance:update': ([], ['--verbose', '--json', '--fast']),
+            'maintenance:storage': (['--storage'], ['--json']),
+            'maintenance:security': (['--security'], ['--verbose', '--json', '--apply']),
+            'maintenance:cleanup': (['--cleanup'], ['--json', '--apply']),
             'setup:sync': ([], ['--verbose', '--json']),
             'maintenance:check': (['--check'], ['--verbose', '--json']),
             'maintenance:status': (['--status'], ['--verbose', '--json']),

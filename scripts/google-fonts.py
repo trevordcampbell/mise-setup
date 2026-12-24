@@ -37,6 +37,8 @@ def git_blob_sha(data):
 
 
 def atomic_bytes(path, data):
+    if path.is_file() and path.read_bytes() == data:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name)
     try:
@@ -66,6 +68,12 @@ def synchronize(check=False):
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     pending = []
     revisions = {}
+    index = ROOT / 'verified-families.json'
+    try:
+        previous = json.loads(index.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    verified = {}
     for family, prefix in FAMILIES.items():
         query = urlencode({'path': 'ofl/' + family, 'until': cutoff, 'per_page': 1})
         commits = api('commits?' + query)
@@ -74,11 +82,26 @@ def synchronize(check=False):
         revision = commits[0]['sha']
         if not re.fullmatch(r'[0-9a-f]{40}', revision):
             raise RuntimeError('Unexpected Git revision')
-        entries = api('contents/ofl/' + family + '?ref=' + revision)
-        fonts, license_entry = selected_files(entries, prefix, require_italic=family != 'spacegrotesk')
+        def destination(entry):
+            return ROOT / ('licenses/' + family + '/OFL.txt' if entry['name'] == 'OFL.txt' else 'fonts/' + entry['name'])
+
+        # Never rely on the local index to authorize a download. A missing,
+        # damaged or changed artifact needs fresh upstream metadata.
+        try:
+            cached = previous[family]
+            if cached['revision'] != revision:
+                raise ValueError('New revision')
+            fonts, license_entry = selected_files(cached['entries'], prefix, require_italic=family != 'spacegrotesk')
+            if any(git_blob_sha(destination(e).read_bytes()) != e['sha'] for e in [*fonts, license_entry]):
+                raise ValueError('File changed')
+        except (KeyError, TypeError, AttributeError, ValueError, RuntimeError, OSError):
+            entries = api('contents/ofl/' + family + '?ref=' + revision)
+            fonts, license_entry = selected_files(entries, prefix, require_italic=family != 'spacegrotesk')
+        verified[family] = {'revision':revision,'entries':[
+            {k:e[k] for k in ('name','type','sha')} for e in [*fonts,license_entry]]}
         revisions[family] = revision
         for entry in [*fonts, license_entry]:
-            target = ROOT / ('licenses/' + family + '/OFL.txt' if entry['name'] == 'OFL.txt' else 'fonts/' + entry['name'])
+            target = destination(entry)
             if target.exists() and git_blob_sha(target.read_bytes()) == entry['sha']:
                 continue
             pending.append((family, revision, entry, target))
@@ -97,6 +120,7 @@ def synchronize(check=False):
         downloads.append((target, data))
     for target, data in downloads:
         atomic_bytes(target, data)
+    atomic_bytes(index, json.dumps(verified, sort_keys=True).encode())
     atomic_bytes(ROOT / 'revisions.json', (json.dumps(revisions, indent=2) + '\n').encode())
     return {'state': 'updated' if pending else 'current',
             'files': [e['name'] for _, _, e, _ in pending], 'revisions': revisions}

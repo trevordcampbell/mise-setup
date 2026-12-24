@@ -1,6 +1,7 @@
 """Exercise the bootstrap plan and both real bundle repairs on a disposable Mac home."""
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -45,6 +46,20 @@ def smoke(mise):
         if (home / '.zshrc').exists() or (home / 'Library/LaunchAgents/dev.mise.mise-maintenance.plist').exists():
             raise RuntimeError('The bootstrap preview applied resources')
         print('Fresh-home bootstrap plan verified.', flush=True)
+        version = run([mise, '--version'], env).stdout.split()[0].split('-')[0]
+        if tuple(map(int, version.split('.'))) >= (2026, 12, 16):
+            local = cfg / 'config.local.toml'
+            local.write_text('[bootstrap.packages]\n"brew-cask:spotify" = { skip = true }\n')
+            try:
+                status = run([mise, 'bootstrap', 'packages', 'status', '--json'], env, check=False)
+                if status.returncode not in (0, 1):
+                    raise RuntimeError(status.stderr)
+                packages = {row['package'] for row in json.loads(status.stdout)['brew-cask']['packages']}
+                if 'spotify' in packages or 'zoom' not in packages:
+                    raise RuntimeError('Local package exclusion did not match expected effective packages')
+                print('Machine-local package exclusion verified.', flush=True)
+            finally:
+                local.unlink()
         stages = [('python', '3.15.2', '26.2.2', '26.3'), ('node', '26.13.1', '11.20.0', '11.21.3')]
         tools = tomllib.loads((cfg / 'config.toml').read_text())['tools']
         downloads = root / 'download-shim'

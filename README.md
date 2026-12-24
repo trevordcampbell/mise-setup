@@ -74,6 +74,10 @@ Official references: [install mise](https://mise.jdx.dev/installing-mise.html), 
 
 ## Automatic updates
 
+The built-in tool watcher checks Mise first with `tool_update.self_update_first`. Nightly maintenance checks the eligible version and global outdated list. If the watcher has already updated the machine, the nightly job skips duplicate upgrades. A failed or inconclusive lookup falls back to normal upgrades. Manual updates still explicitly request both upgrades.
+
+Maintenance overlaps up to five vendor metadata requests with the security checks. A result older than five minutes is refreshed. Installs, app usage checks and disk image mounts remain sequential. Zoom, OrbStack and Spotify keep their dedicated checks. Completion generation depends on the installed Mise and Codex binaries, configuration and actual output files. Font staging checks the eligible upstream revisions and verifies the local fonts and licenses before reusing an index.
+
 The maintenance LaunchAgent runs at login/load and daily at 03:00. It updates mise, global tools, rustup, native packages, idle desktop apps, fonts, and clean shell repositories, including this configuration checkout. Running applications wait for a later run. Repository updates only fast-forward and skip local edits. Mise, tool, MarkText, and PyMOL releases observe a 24-hour minimum age; rustup uses its official stable self-updater. Oh My Zsh's separate updater is disabled.
 
 MarkText resolves the latest eligible stable ARM64 release from its official GitHub releases, enforcing the 24-hour release age, exact download path, and SHA-256 digest. The bootstrap final hook runs the same resolver, including when MarkText is missing on a new Mac. Mise applies its verified artifact from an isolated generated config in `~/.local/state/mise/maintenance/marktext/`, and codesign plus the installed version are checked after installation. `release.json` records verified success. No release fields or generated state are written into the Git checkout. API errors or missing digests fail visibly; they never fall back to an unverified download.
@@ -96,6 +100,21 @@ mise run shell:update
 mise run fonts:check
 mise run fonts:update
 ```
+
+### Choose a maintenance run
+
+| Command | Scope |
+| --- | --- |
+| `mise run maintenance:update` | Full update, app safeguards, audits and shell verification |
+| `mise run maintenance:update --fast` | Mise, global tools and changed completions only |
+| `mise run maintenance:check` | Full update preview, audits, bootstrap drift and package cleanup preview |
+| `mise run maintenance:security` | Refresh tool and dependency advisories without upgrading |
+| `mise run maintenance:security --apply` | Run `mise upgrade --global --vulnerable` within current constraints, then rescan |
+| `mise run maintenance:storage` | Show disk usage for installers, shared downloads and Rust toolchains |
+| `mise run maintenance:cleanup` | Preview cleanup, including reasons for retaining Rust toolchains |
+| `mise run maintenance:cleanup --apply` | Apply eligible cleanup and measure cache and filesystem changes |
+
+Each command accepts `--json`. Fast and security runs save `last-fast.json` and `last-security.json` separately. Neither advances the full maintenance or nightly health timestamp. A successful security scan also refreshes the dependency report. Native vulnerable upgrades cover tools recognized by Mise. The extra checks for Rust and bundled dependencies remain advisory.
 
 The tasks are global: run `mise run maintenance:update` from any directory. The task switches to your home directory before launching the updater, and the updater strips inherited Mise overrides from its child environment so host maintenance uses your global setup. A project can override a task with the same name; `mise -C "$HOME" run maintenance:update` remains available to explicitly select the host task.
 
@@ -189,6 +208,8 @@ Findings are printed even when the update itself succeeds. An unavailable or unr
 
 Maintenance also runs a separate dependency scan after the tool-version audit. It discovers every version in `mise ls --global --current --json` and scans its installation directory inside the user’s Mise install store. Adding a tool to the global configuration automatically includes it on the next run. External links, devcontainer workspaces, desktop apps and the native package prefix are outside this scan. OSV-Scanner itself is installed and updated by Mise.
 
+The cache under `~/Library/Caches/mise/maintenance-inventory` stores recovered dependency evidence only. The key covers the collector, scanner identity and installed file metadata. Changes trigger fresh collection. Incomplete collection is retried, and damaged entries are rebuilt. Each full or security run still scans installed files and checks live advisory data. The JSON field `results.dependency-audit.inventory_cache` counts evidence hits and misses.
+
 Google’s OSV-Scanner reads installed package metadata, binary inventories, lockfiles and software bills of materials. A Cargo receipt for a locked crates.io install also allows maintenance to verify the exact published crate archive’s SHA-256 and read its packaged `Cargo.lock`. That lock can include optional, build or platform-specific dependencies. For binaries that retain Cargo registry paths, maintenance can recover additional names and versions. Those paths give partial evidence. Embedded Rust inventories take precedence for the same binary. OSV receives package identities for advisory lookup. The scan uses static data with dependency resolution and call analysis disabled. [Supported OSV-Scanner artifacts](https://google.github.io/osv-scanner/supported-languages-and-lockfiles/)
 
 Run `mise run maintenance:dependencies` to read the most recent completed dependency scan. Maintenance keeps it in `last-completed-scan.json` across interrupted or failed attempts and recovers older scans from retained history. If the latest attempt missed or failed the scan, the command exits 1 and shows its time alongside the previous findings. JSON adds `latest_attempt` (including a partial scan when available), `last_completed_at`, and `last_completed_run_at`. Older reports supply the run finish time only. A fresh preview refreshes the scan. Recording a review requires a completed scan in the latest attempt. The overview shows direct interpreter/tool advisories separately, followed by verified actions, new or changed evidence awaiting review, and workflows assessed as relevant. Use `--verbose` for every finding, or `--json` for the full package inventory and structured evidence. Releases and advisories continue to appear in the raw scan after review.
@@ -218,7 +239,26 @@ Run `mise -C "$HOME" bootstrap status --missing` to see which declared resources
 
 `maintenance:health` and `maintenance:check` compare the machine with the global manifest using [bootstrap status](https://mise.jdx.dev/bootstrap.html) and the [bootstrap plan](https://mise.jdx.dev/cli/bootstrap/plan.html). The report includes the scope and date of the last recorded apply. Hook actions that always run are excluded from drift. A dirty repository needs review before an update can fast-forward it. Health reports a nonzero status when attention is needed. The preview reports differences without applying them. Look under `checks.bootstrap-drift` or `results.bootstrap-drift` in JSON.
 
-Mise uses a 14-day last-access threshold for its [download and metadata cache](https://mise.jdx.dev/cli/cache/prune.html). Preview the eligible files with `mise cache prune --dry-run`. Manual and scheduled maintenance updates run native cache pruning. The preview runs it with `--dry-run`. The `results.cache` record separates older installers from the most recently downloaded copy per app, using file modification times. Even that newest download can age out. Installed apps, settings and installed tool versions are separate from the cache. The reported cache size is the size of selected files. Free space on APFS can change by a different amount.
+Mise keeps the shared CLI download cache bounded with `download_cache_max_size = "512MiB"`. Full updates run native [cache pruning](https://mise.jdx.dev/cli/cache/prune.html) with a 14-day last-access threshold. Previews use `--dry-run`. During maintenance, desktop package installs use a temporary cache, cleaned on exit including normal failure or interruption. This scope leaves CLI downloads and installation receipts intact. Direct bootstrap commands outside the wrapper can still create persistent installers.
+
+After a successful scheduled update, at most once every seven days, maintenance runs the same policy as `maintenance:cleanup --apply`. The detailed record is `~/.local/state/mise/maintenance/last-cleanup.json`.
+
+- If shared downloads exceed the target, Mise prunes only that cache with a one-hour threshold. Fresh entries may temporarily exceed the target.
+- Completed installers for declared casks with a Mise receipt can be removed after one hour, including the newest copy. The cleaner skips open, replaced, partial and linked archives. It never empties Downloads or removes installed apps.
+- `mise prune --configs` forgets missing tracked configurations. General tool pruning follows Mise’s normal grace period. Native package removal is review-only. The brew and cask previews ignore only the validated standalone MarkText and PyMOL resolver manifests, scoped to those preview commands. No global trust or ignore rules are added.
+- Rust cleanup considers only standard Apple Silicon release toolchains with a corresponding Mise link. It protects active/default versions, the two newest releases, overrides and project pins, custom components or targets, busy toolchains and recent installations. It rechecks eligibility before calling Mise. Checks include tracked host configs and version declarations under `~/code`, `~/Developer`, `~/Projects`, `~/Documents`, `~/Desktop` and `~/src`. To include additional roots under your home, set `rust_project_roots` under `[vars]` in the manifest to a colon-separated list. Keep any projects outside those trees in mind before enabling cleanup on another host. An incomplete project scan retains Rust toolchains.
+- The space report separates the change in the cache from the change in available disk space. APFS snapshots, shared blocks and concurrent writes can make those numbers differ.
+
+### Machine-specific overrides
+
+Maintenance reads the effective package set from Mise before starting desktop checks. Beginning with [Mise 2026.12.16](https://github.com/jdx/mise/releases/tag/v2026.12.16), an optional entry in the ignored `~/.config/mise/config.local.toml` can omit an inherited package on one Mac while leaving the installed app and shared manifest alone. For example, to exclude Spotify on that computer only, use
+
+```toml
+[bootstrap.packages]
+"brew-cask:spotify" = { skip = true }
+```
+
+Check the result with `mise -C "$HOME" bootstrap packages status --json` and `mise run maintenance:check`. Remove the override to resume management. No exclusions ship enabled. Native `on_change` applies to bootstrap files and directories. This setup manages shell files as dotfiles and uses input and output checks for generated content.
 
 ## Save configuration changes
 

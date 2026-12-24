@@ -4,6 +4,8 @@ gix = false
 libgit2 = false
 idiomatic_version_file_enable_tools = ["node", "python", "rust", "pnpm"]
 tool_update.global_auto = true
+tool_update.self_update_first = true
+download_cache_max_size = "512MiB"
 tool_update.check_duration = "24h"
 self_update.auto = true
 self_update.check_duration = "24h"
@@ -83,6 +85,7 @@ builtin = "tool-update"
 marktext_artifact = "MarkText.app"
 pymol_native = true
 backplane_native = true
+host_maintenance = true
 
 # Schedule host packages, desktop apps, and mise itself independently of shells.
 [bootstrap.macos.launchd.agents.mise-maintenance]
@@ -103,6 +106,7 @@ quiet = true
 description = "Update global tools, host packages, idle apps, shell repositories, and mise"
 dir = "~"
 usage = '''
+flag "--fast" help="Only update Mise and global tools, preserving the last full report"
 flag "--verbose" help="Show each stage and stream command output"
 flag "--json" help="Print the structured report on stdout"
 '''
@@ -276,3 +280,36 @@ flag "--limit <count>" help="Show 1 to 60 recent runs (default 10)"
 flag "--json" help="Print the structured report on stdout"
 '''
 run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --history'
+
+[tasks."maintenance:storage"]
+raw = true
+quiet = true
+description = "Show space used by app downloads, shared caches and Rust toolchains"
+dir = "~"
+usage = '''
+flag "--json" help="Print the structured report"
+'''
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --storage'
+
+[tasks."maintenance:cleanup"]
+raw = true
+quiet = true
+description = "Preview safe cleanup and show package review candidates"
+dir = "~"
+usage = '''
+flag "--apply" help="Remove eligible archives, stale config links, expired cache and unreferenced Rust releases"
+flag "--json" help="Print the structured report"
+'''
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --cleanup'
+
+[tasks."maintenance:security"]
+raw = true
+quiet = true
+description = "Refresh host tool and dependency advisories"
+dir = "~"
+usage = '''
+flag "--apply" help="Update eligible vulnerable global tools first, then rescan"
+flag "--verbose" help="Stream scanner output"
+flag "--json" help="Print the structured report"
+'''
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --security'

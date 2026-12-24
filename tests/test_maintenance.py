@@ -906,6 +906,22 @@ class MaintenanceOutputTests(unittest.TestCase):
         with redirect_stdout(self.stdout), redirect_stderr(self.stderr), patch.object(maintenance, 'snapshot', return_value={'test': maintenance.entity('test', '1.0')}), patch.object(maintenance, 'run', side_effect=command, return_value=None), patch.object(maintenance, 'marktext', return_value={'state': 'current', 'installed': '0.21.2'}), patch.object(maintenance, 'cask_apps', return_value=[Path('/Applications/Google Chrome.app')]), patch.object(maintenance, 'is_running', return_value=running):
             return maintenance.main(args)
 
+    def test_nightly_avoids_duplicate_updates_and_falls_back_when_unknown(self):
+        maintenance.CONFIG.write_text('[vars]\nhost_maintenance=true\n[tools]\n[bootstrap.packages]\n')
+        def exercise(outputs):
+            calls = []
+            def run(args, *a, **k):
+                calls.append(list(map(str,args)))
+            with patch.object(maintenance, 'read_command', side_effect=outputs), \
+                    patch.object(maintenance.maintenance_support,'live_packages',return_value={}), \
+                    patch.object(maintenance,'refresh_completions',return_value={'state':'current'}), \
+                    patch.object(maintenance.host_cleanup,'cleanup',return_value={'delta':0}) as cleanup:
+                self.assertEqual(self.invoke(['--scheduled','--json'],command=run),0)
+                return any('self-update' in c for c in calls), any('--global' in c for c in calls), cleanup.called
+        self.assertEqual(exercise(['{"version":"1.2.3 arm64","latest":"1.2.3"}','{}']), (False, False, True))
+        self.assertEqual(exercise([RuntimeError('offline'), 'invalid']), (True, True, False))
+        self.assertEqual(exercise(['{"version":"1","latest":"2"}','{"a":{}}']), (True, True, False))
+
     def test_saved_download_timeout_stays_compact_without_changing_json(self):
         error = str(subprocess.TimeoutExpired(['/usr/bin/curl', '--output', '/tmp/release.zip'], 330))
         result = {'state': 'failed', 'error': error}

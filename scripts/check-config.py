@@ -21,6 +21,15 @@ assert all(item['format'] == 'jsonc' and item['source'] == '~/.config/mise/dotfi
            for item in editors.values())
 assert json.loads((root / 'dotfiles/devcontainers.json').read_text()) == {
     'dotfiles.repository': 'https://github.com/trevordcampbell/dotfiles-devcontainer'}
+assert config['settings']['tool_update']['self_update_first']
+assert config['settings']['download_cache_max_size'] == '512MiB'
+assert config['settings']['minimum_release_age'] == '24h'
+assert config['vars']['host_maintenance']
+for mode in ('security', 'storage', 'cleanup'):
+    assert '--' + mode in config['tasks']['maintenance:' + mode]['run']
+assert '--fast' in config['tasks']['maintenance:update']['usage']
+for helper in ('maintenance_support', 'inventory_cache', 'host_cleanup'):
+    assert (root / 'scripts' / (helper + '.py')).is_file()
 assert config['settings']['cache_prune_age'] == '14d'
 assert '--scheduled' in config['bootstrap']['macos']['launchd']['agents']['mise-maintenance']['args']
 assert 'macos-app:marktext' not in config['bootstrap']['packages'], 'MarkText must use the release resolver'

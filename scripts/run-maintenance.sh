@@ -8,4 +8,6 @@ if [ -n "${usage_limit+x}" ]; then set -- "$@" "--limit=$usage_limit"; fi
 if [ -n "${usage_review+x}" ]; then set -- "$@" "--review=$usage_review"; fi
 if [ -n "${usage_assessment+x}" ]; then set -- "$@" "--assessment=$usage_assessment"; fi
 if [ -n "${usage_reason+x}" ]; then set -- "$@" "--reason=$usage_reason"; fi
+if [ "${usage_apply:-false}" = true ]; then set -- "$@" --apply; fi
+if [ "${usage_fast:-false}" = true ]; then set -- "$@" --fast; fi
 exec "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/maintenance.py" "$@"

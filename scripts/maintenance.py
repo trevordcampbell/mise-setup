@@ -28,10 +28,10 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request, urlopen
 
 if __package__:
-    from . import app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
+    from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
 else:
-    import app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
+    import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
 
 HOME = Path.home()
@@ -83,6 +83,7 @@ def atomic_write(path, content):
 
 def label(name):
     labels = {
+        'package-previews': 'Package cleanup preview', 'cleanup': 'Weekly cleanup',
         'mise': 'Mise', 'tools': 'Global tools', 'rustup': 'Rustup',
         'shell-repositories': 'Configuration and shell repositories',
         'shell-doctor': 'Shell startup', 'bootstrap-drift': 'Configuration', 'cache': 'Mise cache',
@@ -374,7 +375,8 @@ class Console:
         changes = report.get('changes', [])
         drift = results.get('bootstrap-drift', {})
         cache = results.get('cache', {})
-        title = 'Update preview' if preview else 'Maintenance'
+        title = {'fast':'Fast tool update', 'security':'Security scan'}.get(report.get('origin'),
+                    'Update preview' if preview else 'Maintenance')
         if report['state'] == 'interrupted':
             title, color = title + ' interrupted', '31'
         elif failures or report['state'] == 'failed':
@@ -387,6 +389,8 @@ class Console:
         counts = [plural(len(results) - len(failures), 'step') + ' completed', plural(len(failures), 'error')]
         if audit.get('state') in ('clear', 'advisories'):
             counts.append(plural(len(security), 'advisory', 'advisories'))
+        elif report.get('origin') == 'fast':
+            counts.append('tools only · audits and apps skipped')
         elif not audit and report.get('schema_version', 0) >= 4:
             counts.append('audit did not run')
         if 'match_count' in dependencies:
@@ -396,7 +400,9 @@ class Console:
             self.say('This older report did not record installed changes.')
         elif preview:
             self.say('Preview only. No updates applied.')
-        elif not changes and not cache.get('files'):
+        elif report.get('origin') == 'security' and not report.get('apply'):
+            self.say('Scan only. No updates applied.')
+        elif not changes and not cache.get('files') and 'cleanup' not in results:
             incomplete = failures or report.get('inventory_errors_before') or report.get('inventory_errors_after') or any(
                 r.get('observation_errors') for r in results.values())
             self.say('No changes verified.' if incomplete else 'No changes this run.')
@@ -405,6 +411,10 @@ class Console:
             self.line('Configuration  ' + drift['detail'], color='33' if drift.get('differences') else '2')
         if cache.get('detail') and (cache.get('files') or self.verbose):
             self.line('Mise cache  ' + cache['detail'], color='2' if preview else '32')
+        if report.get('temporary_installer_bytes'):
+            self.line('Temporary installer cache cleared · ' + host_cleanup.human(report['temporary_installer_bytes']))
+        if results.get('cleanup', {}).get('detail'):
+            self.line(results['cleanup']['detail'])
         self.section('Security advisories', security, '33')
         if affected:
             overview = f"Advisories matched packages in {plural(len(affected), 'tool')}."
@@ -542,6 +552,11 @@ def command_failure(command, code, tail):
 
 def run(args, log, timeout=3600, console=None, env=None, progress=None):
     command = list(map(str, args))
+    if maintenance_support.install_command(command):
+        env = maintenance_support.app_env(env or ENV)
+        if isinstance(progress, CaskDownloadProgress) and 'MISE_CACHE_DIR' in env:
+            progress = CaskDownloadProgress(command[command.index('packages') + 2],
+                root=Path(env['MISE_CACHE_DIR']) / 'system-brew/casks')
     log.write(f'\n[{now()}] {" ".join(command)}\n')
     log.flush()
     verbose = console is not None and console.verbose
@@ -948,7 +963,7 @@ def entity(name, value, kind='version', **details):
 
 def snapshot(name):
     config = tomllib.loads(CONFIG.read_text())
-    if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift'):
+    if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift', 'package-previews', 'cleanup'):
         return {}  # These stages do not change installed versions.
     if name == 'mise':
         return {'mise': entity('Mise', read_command([MISE, '--version']).split()[0])}
@@ -1632,7 +1647,7 @@ def zoom_update(check, log, command, *, interactive=False, console=None):
             capture_output=True, start_new_session=True, timeout=10).returncode):
         return dict(result, state='deferred-authorization')
     args = [MISE, '-C', HOME, 'bootstrap', 'packages', 'upgrade' if owned else 'apply', key, '-y']
-    installer_env = dict(ENV, MISE_SYSTEM_PACKAGES_ELEVATE_WITH=str(ZOOM_GUARD),
+    installer_env = dict(maintenance_support.app_env(ENV), MISE_SYSTEM_PACKAGES_ELEVATE_WITH=str(ZOOM_GUARD),
                          MISE_ZOOM_INTERACTIVE='1' if interactive else '0')
     if interactive:
         # Keep the terminal for system sudo, and let the guard check again at
@@ -1661,7 +1676,7 @@ def zoom_update(check, log, command, *, interactive=False, console=None):
     return {'state': 'updated' if before != after else 'current', 'vendor_check': evidence}
 
 
-def cask_update(key, check, log, command):
+def cask_update(key, check, log, command, prefetched=None):
     if key == 'brew-cask:zoom':
         return zoom_update(check, log, command)
     if key == 'brew-cask:orbstack':
@@ -1675,7 +1690,12 @@ def cask_update(key, check, log, command):
     release, vendor_error, verified = None, None, None
     if key in VENDOR_APPS:
         try:
-            release = vendor_release(key, run=None if check else run_installer)
+            if prefetched is not None:
+                release, fetched = prefetched.result()
+                if time.monotonic() - fetched > 300:
+                    release = None
+            if release is None:
+                release = vendor_release(key, run=None if check else run_installer)
             app = APPLICATIONS / VENDOR_APPS[key][0]
             if app.exists():
                 assessment = assess_vendor_release(key, release, app)
@@ -1863,6 +1883,8 @@ def health():
             raise RuntimeError(f'Last scheduled run is {age / 3600:.1f} hours old (limit 36h)')
         return {'state': 'healthy', 'detail': f'{age / 3600:.1f} hours ago', 'finished_at': report['finished_at']}
     check('scheduled-freshness', freshness)
+    if CONFIG.is_file() and tomllib.loads(CONFIG.read_text()).get('vars', {}).get('host_maintenance'):
+        check('package-previews', lambda: host_cleanup.package_check(MISE, HOME, STATE, ENV))
     return {'state': 'healthy' if all(c['state'] == 'healthy' for c in checks.values()) else 'attention-needed', 'checked_at': now(), 'checks': checks}
 
 
@@ -2162,7 +2184,7 @@ def dependency_detail(console, owner):
 
 
 def latest_dependency_snapshot():
-    reports = (load_report(STATE / name) or {} for name in ('last-run.json', 'last-check.json'))
+    reports = (load_report(STATE / name) or {} for name in ('last-run.json', 'last-check.json','last-security.json'))
     return max(reports, key=lambda r: r.get('finished_at', ''))
 
 
@@ -2353,7 +2375,87 @@ def show_history(console, limit):
             console.say(f"{local}  {report['origin']:9} {report['state']:11} {changes} · {between} between runs · {errors}{audit_status}")
     return 0
 
+def focused_run(args, console, command, log):
+    mode = 'fast' if args.fast else 'security'
+    report = dict(
+        origin=mode,
+        schema_version=5,
+        started_at=now(),
+        check_only=False,
+        apply=args.apply,
+        results={},
+        changes=[],
+        errors=[],
+        log=str(LOG),
+    )
+    started = time.monotonic()
+
+    def stage(name, action):
+        clock = time.monotonic()
+        console.starting(name, False)
+        try:
+            before = snapshot(name)
+            result = action() or {'state': 'success'}
+            if name == 'dependency-audit' and result['state'] in ('advisories', 'clear', 'limited'):
+                result['checked_at'] = now()
+            after = snapshot(name)
+            result['before'], result['after'] = before, after
+            changes = compare(before, after)
+            report['changes'].extend(dict(c, stage=name) for c in changes)
+            result['changes'] = changes
+        except Exception as error:
+            result = dict(state='failed', error=str(error))
+        finally:
+            console.stop_progress()
+        if result['state'] == 'failed':
+            report['errors'].append(name)
+        result['elapsed_seconds'] = round(time.monotonic() - clock, 3)
+        report['results'][name] = result
+        console.finished(name, result)
+
+    if args.fast:
+        stage('mise', lambda: command([MISE, 'self-update', '-y', '--no-plugins'], log, timeout=600))
+    if args.fast or args.apply:
+        options = ['--vulnerable'] if args.security else []
+        stage('tools', lambda: command([MISE, 'upgrade', '--global', *options, '-y'], log))
+        stage('shell-completions', lambda: refresh_completions(command, log))
+    if args.security:
+        stage('audit', lambda: audit_tools(log, console))
+        stage(
+            'dependency-audit',
+            lambda: dependency_audit.scan(MISE, HOME, ENV, log, persist_reviews=atomic_write),
+        )
+        changes = compare_dependency_matches(load_report(STATE / 'last-run.json') or {}, report)
+        if changes is not None:
+            report['dependency_match_changes'] = changes
+    report.update(
+        finished_at=now(),
+        elapsed_seconds=round(time.monotonic() - started, 3),
+        state='failed' if report['errors'] else 'success',
+    )
+    text = json.dumps(report, indent=2) + '\n'
+    atomic_write(STATE / f'last-{mode}.json', text)
+    if complete_dependency_scan(report):
+        atomic_write(STATE / 'last-completed-scan.json', text)
+    console.summary(report)
+    return int(bool(report['errors']))
+
+
+def refresh_completions(command, log):
+    def refresh():
+        return command([MISE, 'run', 'shell:completions'], log, timeout=120)
+
+    if tomllib.loads(CONFIG.read_text()).get('vars', {}).get('host_maintenance'):
+        return maintenance_support.completions(MISE, HOME, STATE, ENV, refresh, atomic_write)
+    return refresh()
+
+
 def main(argv=None):
+    with maintenance_support.desktop_cache() as scratch:
+        return dispatch(argv, scratch)
+
+
+def dispatch(argv, scratch):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Preview updates without applying them')
     parser.add_argument('--status', action='store_true', help='Print the most recent scheduled/manual run')
@@ -2372,7 +2474,16 @@ def main(argv=None):
     parser.add_argument('--review', metavar='ID')
     parser.add_argument('--assessment', choices=audit_reviews.ASSESSMENTS)
     parser.add_argument('--reason')
+    focused = parser.add_mutually_exclusive_group()
+    for mode in ('cleanup','storage','security','fast'):
+        focused.add_argument('--'+mode,action='store_true')
+    parser.add_argument('--apply',action='store_true')
     args = parser.parse_args(argv)
+    if args.apply and not (args.security or args.cleanup):
+        parser.error('--apply is only valid for security or cleanup')
+    if (args.fast or args.security or args.cleanup or args.storage) and any(
+            [args.scheduled,args.check,args.history,args.health,args.dependencies,args.status,args.marktext,args.pymol,args.zoom,args.backplane]):
+        parser.error('Choose one maintenance mode')
     if any(v is not None for v in (args.review, args.assessment, args.reason)):
         if not (args.dependencies and args.review and args.assessment and args.reason) or args.tool:
             parser.error('Use --review ID --assessment VALUE --reason TEXT with maintenance:dependencies')
@@ -2420,6 +2531,25 @@ def main(argv=None):
             console.summary(skip)
             return os.EX_TEMPFAIL
         LOG.parent.mkdir(parents=True, exist_ok=True)
+        if args.fast or args.security:
+            with LOG.open('a+', buffering=1) as log:
+                return focused_run(args,console,command,log)
+        if args.cleanup or args.storage:
+            try:
+                if args.cleanup:
+                    result = host_cleanup.cleanup(MISE,HOME,STATE,ENV,tomllib.loads(CONFIG.read_text()),args.apply)
+                    if args.apply:
+                        atomic_write(STATE/'last-cleanup.json',json.dumps(result,indent=2)+'\n')
+                else:
+                    result = host_cleanup.storage(HOME,Path(read_command([MISE,'cache','path'])),ENV)
+            except Exception as error:
+                console.say(json.dumps(dict(state='failed',error=str(error))) if args.json_output else str(error), force=True)
+                return 1
+            if args.json_output:
+                console.say(json.dumps(result,indent=2),force=True)
+            else:
+                host_cleanup.describe(result)
+            return 0
         if args.pymol or args.backplane:
             with LOG.open('a+', buffering=1) as log:
                 if args.backplane:
@@ -2533,6 +2663,8 @@ def main(argv=None):
                     console.stop_progress()
             repo_args = ['status', '--json'] if args.check else ['update', '--skip-dirty', '-y']
             step('shell-repositories', lambda: command([MISE, 'bootstrap', 'repos', *repo_args], log, timeout=600))
+            managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
+            automatic = args.scheduled and managed
             if not args.check:
                 # A fresh process reads the pulled manifest before applying it.
                 # Native packages use their guarded per-package stages below.
@@ -2544,11 +2676,26 @@ def main(argv=None):
                     skip += ',macos-launchd-agents'
                 setup_env = dict(ENV, HOST_MAINTENANCE_POST_UPGRADE='1')
                 step('setup', lambda: command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env))
-                step('mise', lambda: command([MISE, 'self-update', '-y', '--no-plugins'], log, timeout=600))
+                def update_mise():
+                    if automatic:
+                        try:
+                            data = json.loads(read_command([MISE,'version','--json']))
+                            if data['latest'] and data['latest'] == data['version'].split()[0]:
+                                return dict(state='current', detail='Automatic update already current')
+                        except Exception:
+                            pass  # Use the regular update on an inconclusive check.
+                    return command([MISE, 'self-update', '-y', '--no-plugins'], log, timeout=600)
+                step('mise', update_mise)
             else:
                 step('mise', lambda: command([MISE, 'version', '--json'], log))
             def global_tools():
                 if not args.check:
+                    if automatic:
+                        try:
+                            if json.loads(read_command([MISE,'outdated','--global','--json'])) == {}:
+                                return dict(state='current',detail='No eligible global tool upgrades')
+                        except Exception:
+                            pass
                     return command([MISE, 'upgrade', '--global', '-y'], log)
                 command([MISE, 'outdated', '--global', '--json'], log)
                 # The structured plan lists eligible targets. The dry run also explains release-age holds.
@@ -2557,13 +2704,27 @@ def main(argv=None):
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                     return {'state': 'checked', 'plan_issues': [f'Could not check global tool release-age holds: {error}']}
             step('tools', global_tools)
+            manifest = tomllib.loads(CONFIG.read_text())
+            packages = manifest['bootstrap']['packages']
+            if managed and not report.get('interrupted'):
+                try:
+                    packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
+                except Exception as error:
+                    def failed_packages(message=str(error)):
+                        raise RuntimeError(f'Cannot resolve effective packages: {message}')
+                    step('package-previews',failed_packages)
+                    packages = {}
+            # Only metadata overlaps the independent OSV checks. Bundle checks,
+            # mounts and installs always run on the main thread, in manifest order.
+            pending = scratch['stack'].enter_context(maintenance_support.metadata(
+                packages, VENDOR_APPS if managed and not report.get('interrupted') else {}, vendor_release))
             step('audit', lambda: audit_tools(log, console))
             step('dependency-audit', lambda: dependency_audit.scan(MISE, HOME, ENV, log, persist_reviews=atomic_write))
             if 'rust' in tomllib.loads(CONFIG.read_text()).get('tools', {}):
                 step('rustup', lambda: command([HOME / '.cargo/bin/rustup', 'check'] if args.check else [HOME / '.cargo/bin/rustup', 'self', 'update'], log, timeout=600))
 
             if not args.check:
-                step('shell-completions', lambda: command([MISE, 'run', 'shell:completions'], log, timeout=120))
+                step('shell-completions', lambda: refresh_completions(command,log))
             if args.check:
                 step('variable-fonts', lambda: command([sys.executable, CONFIG.parent / 'scripts/google-fonts.py', '--check'], log, timeout=300))
             else:
@@ -2574,7 +2735,6 @@ def main(argv=None):
                 step('pymol', lambda: pymol(args.check, log, console))
             if manifest.get('vars', {}).get('backplane_native'):
                 step('backplane', lambda: backplane_release.maintain(HOME, args.check, partial(command, log=log)))
-            packages = manifest['bootstrap']['packages']
             for key in packages:
                 if key.startswith('macos-app:') and key != 'macos-app:marktext':
                     def unsupported_app():
@@ -2593,10 +2753,29 @@ def main(argv=None):
                         and console.terminal and sys.stdin.isatty() and sys.stderr.isatty()):
                     step(key, lambda: zoom_update(False, log, command, interactive=True, console=console))
                 else:
-                    step(key, lambda k=key: cask_update(k, args.check, log, command))
+                    step(key, lambda k=key: cask_update(k, args.check, log, command, pending.get(k)))
             if args.check:
                 step('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
-            step('cache', lambda: machine_checks.cache(MISE, HOME, ENV, args.check))
+                if managed and 'package-previews' not in report['results']:
+                    step('package-previews',lambda:host_cleanup.package_check(MISE, HOME, STATE, ENV))
+            if scratch['root']:
+                try:
+                    report['temporary_installer_bytes'] = host_cleanup.size(scratch['root']/'system-brew/casks')
+                except (OSError, subprocess.SubprocessError):
+                    log.write('Temporary cache size unavailable.\n')
+                scratch['stack'].close()
+                scratch['root'] = None
+            previous_cleanup = STATE/'last-cleanup.json'
+            due = not previous_cleanup.exists() or time.time()-previous_cleanup.stat().st_mtime > 7*86400
+            if automatic and due and not report['errors']:
+                def weekly():
+                    info = host_cleanup.cleanup(MISE,HOME,STATE,ENV,manifest,True)
+                    atomic_write(previous_cleanup,json.dumps(info,indent=2)+'\n')
+                    return dict(state='success',detail='Weekly cleanup · free space change '+host_cleanup.human(info['delta']),
+                                cleanup=info)
+                step('cleanup',weekly)
+            else:
+                step('cache', lambda: machine_checks.cache(MISE, HOME, ENV, args.check))
             # Exercise the installed shell after repository, tool and app changes.
             step('shell-doctor', lambda: command(
                 [sys.executable, CONFIG.parent / 'scripts/shell_doctor.py', '--quick'], log, timeout=50))
