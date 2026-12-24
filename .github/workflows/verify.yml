@@ -28,9 +28,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          # The action defaults to the latest release when the matrix omits mise.
+          # Only CI tests the newest stable Mise immediately. Linux uses the exact version above.
+          minimum_release_age: 0s
           version: ${{ matrix.mise }}
           install: false
           cache: false
