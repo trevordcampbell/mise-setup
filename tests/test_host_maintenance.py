@@ -250,6 +250,18 @@ class HostMaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(support.IncompleteInventory, 'no status'):
                 support.live_packages('mise',self.home,{},config)
 
+    def test_duplicate_status_withdraws_a_previously_confirmed_package(self):
+        config = dict(vars=dict(host_maintenance=True), bootstrap=dict(packages={
+            'brew-cask:tap/vendor/app': 'latest'}))
+        response = {'brew-cask': {'packages': [
+            dict(package='app', state='installed'),
+            dict(package='tap/vendor/app', state='error')]}}
+        proc = SimpleNamespace(returncode=0, stdout=json.dumps(response))
+        with patch.object(support.subprocess, 'run', return_value=proc):
+            with self.assertRaisesRegex(support.IncompleteInventory, 'duplicate status') as raised:
+                support.live_packages('mise', self.home, {}, config)
+        self.assertEqual(raised.exception.confirmed, {})
+
     def test_disabled_package_excluded_from_snapshot(self):
         override = self.home/'.config/mise/config.local.toml'
         override.parent.mkdir(parents=True)

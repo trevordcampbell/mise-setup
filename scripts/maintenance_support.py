@@ -80,6 +80,7 @@ def live_packages(mise, home, env, manifest):
             if key not in packages and len(aliases) == 1:
                 key = aliases[0]
             if key in seen:
+                wanted.discard(key)
                 issues.append(f'{key} (duplicate status)')
                 continue
             seen.add(key)

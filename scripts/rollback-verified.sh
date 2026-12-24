@@ -11,9 +11,9 @@ git fetch --no-tags origin "$tag:$tag"
 test "$(git rev-parse --verify "$tag^{commit}")" = "$target"
 git merge-base --is-ancestor "$target" HEAD
 prepare_rollback() {
-git restore --source="$target" --staged --worktree -- .
-test "$(git write-tree)" = "$(git rev-parse "$target^{tree}")"
-git commit -m "Restore verified bootstrap tree $target"
-echo "Candidate prepared locally. Review it and push main for verification."
+    git restore --source="$target" --staged --worktree -- .
+    test "$(git write-tree)" = "$(git rev-parse "$target^{tree}")"
+    git commit -m "Restore verified bootstrap tree $target"
+    echo "Candidate prepared locally. Review it and push main for verification."
 }
 prepare_rollback

@@ -1,7 +1,9 @@
 """Integration checks against a private, disposable Git remote."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -54,6 +56,22 @@ class PromotionTests(unittest.TestCase):
         (self.repo/'local').touch()
         self.promote(new,ok=False)
         self.assertEqual(self.verified(),self.good)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('mise'), 'requires Mise on macOS')
+    def test_mac_sync_follows_only_promoted_commits(self):
+        config = f'[bootstrap.repos]\n"~/.config/mise" = {{ url = "{self.remote}", ref = "verified" }}\n'
+        self.promote(self.publish(config))
+        live = self.root / 'home/.config/mise'
+        self.git('clone', '-b', 'verified', str(self.remote), str(live))
+        release = self.publish(config + '# ready')
+        self.promote(release)
+        self.publish(config + '# pending')
+        env = dict(HOME=str(self.root/'home'), PATH='/usr/bin:/bin',
+                   MISE_TRUSTED_CONFIG_PATHS=str(live), GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run([shutil.which('mise'), 'bootstrap', 'repos', 'update', '--skip-dirty', '-y'],
+                       env=env, cwd=env['HOME'], capture_output=True, check=True, timeout=20)
+        self.assertEqual(self.git('-C', str(live), 'rev-parse', 'HEAD'), release)
+        self.assertEqual(self.git('-C', str(live), 'branch', '--show-current'), 'verified')
 
     def test_rollback_is_a_new_commit_and_requires_promotion(self):
         newer = self.publish('regression')
