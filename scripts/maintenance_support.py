@@ -162,6 +162,7 @@ def completions(mise, home, state, env, command, write):
             'mise': identity(mise),
             'codex': identity(codex),
             'recipe': digest(home / '.config/mise/config.toml'),
+            'shellgen': digest(home / '.config/mise/config.shellgen.toml'),
             'outputs': [digest(folder / name) for name in ('_mise', '_codex')],
         }
 

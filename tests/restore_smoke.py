@@ -70,6 +70,20 @@ def smoke(mise):
                 print('Temporary on_change hook ran twice across three applies.', flush=True)
             finally:
                 local.unlink(missing_ok=True)
+        # Exercise deferred glob discovery, including the maintenance-only phase.
+        sample_home = root / 'ordering'
+        sample_cfg = sample_home / '.config/mise'
+        sample_cfg.mkdir(parents=True)
+        sample_env = dict(env, HOME=str(sample_home), MISE_TRUSTED_CONFIG_PATHS=str(sample_cfg))
+        (sample_cfg / 'config.toml').write_text(
+            '[dotfiles]\n"~/fonts/*.ttf" = {source = "~/staged/*.ttf", mode = "copy", requires_tools = true}\n'
+            '[bootstrap.hooks]\npost-tools = \'mkdir -p "$HOME/staged" && echo first > "$HOME/staged/x.ttf"\'\n')
+        run([mise, 'bootstrap', '-y'], sample_env)
+        assert (sample_home / 'fonts/x.ttf').read_text().strip() == 'first'
+        (sample_home / 'staged/y.ttf').write_text('second')
+        run([mise, 'bootstrap', '--only', 'dotfiles', '--skip-dirty', '-y'], sample_env)
+        assert (sample_home / 'fonts/y.ttf').read_text() == 'second'
+        print('Post-tools and maintenance font ordering verified.', flush=True)
         # Exercise the exact global runtime requests without installing desktop
         # packages, agents, or the remaining tools in this disposable home.
         manifest = tomllib.loads((cfg / 'config.toml').read_text())

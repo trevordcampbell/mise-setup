@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 from datetime import datetime, timezone, timedelta
 import fcntl
-from functools import partial
+from functools import partial, lru_cache
 import json
 import hashlib
 import os
@@ -402,9 +402,16 @@ class Console:
             counts.append('tools only · audits and apps skipped')
         elif not audit and report.get('schema_version', 0) >= 4:
             counts.append('audit did not run')
+        if audit.get('inactive_vulnerabilities'):
+            counts.append(f"{len(audit['inactive_vulnerabilities'])} inactive matches")
         if 'match_count' in dependencies:
             counts.append(plural(dependencies['match_count'], 'dependency match', 'dependency matches'))
         self.say(' · '.join(counts))
+        setup = results.get('setup', {})
+        revision = (results.get('shell-repositories', {}).get('after') or {}).get('~/.config/mise', {})
+        if setup.get('mode') and revision.get('value'):
+            summary = 'unchanged setup reused' if setup['mode'] == 'reused' else 'full setup check'
+            self.line(f"Bootstrap {revision['value'][:10]} · {summary}", color='2')
         if report.get('schema_version', 0) < 2:
             self.say('This older report did not record installed changes.')
         elif preview:
@@ -425,6 +432,14 @@ class Console:
         if results.get('cleanup', {}).get('detail'):
             self.line(results['cleanup']['detail'])
         self.section('Security advisories', security, '33')
+        retained = audit.get('inactive_vulnerabilities', [])
+        if retained:
+            rows = []
+            for item in retained:
+                owner = ('Rust ' + item['rust_toolchain'] + ' · ') if item.get('rust_toolchain') else ''
+                rows.append(f"{owner}{label(item['tool'])} {item['version']} · {item['id']} · {item['summary']}")
+            rows.append('Review project pins before changing retained versions. No automatic change.')
+            self.section('Inactive versions · review only', rows, '33')
         if affected:
             overview = f"Advisories matched packages in {plural(len(affected), 'tool')}."
             review = (review_overview(dependencies) if 'review_counts' in dependencies else [overview]) + dependency_trend(report)
@@ -629,8 +644,17 @@ def run(args, log, timeout=3600, console=None, env=None, progress=None):
         raise RuntimeError(command_failure(command, returncode, output_tail))
 
 
-def rust_component(binary):
-    output = read_command([MISE, '-C', HOME, 'exec', '--', binary, '-Vv'])
+def rust_component(binary, retained=None):
+    if retained is None:
+        output = read_command([MISE, '-C', HOME, 'exec', '--', binary, '-Vv'])
+    else:
+        if not re.fullmatch(r'\d+\.\d+\.\d+', retained):
+            raise ValueError('Unrecognized retained Rust version')
+        # Resolve locally. Never invoke rustup run --install, alter defaults or touch project pins.
+        path = Path(read_command([HOME / '.cargo/bin/rustup', 'which', '--toolchain', retained, binary]))
+        if not path.is_absolute() or path.name != binary:
+            raise ValueError('Unexpected Rustup tool path')
+        output = read_command([path, '-Vv'])
     version = re.search(r'^release: (\d+\.\d+\.\d+)$', output, re.M)
     commit = re.search(r'^commit-hash: ([0-9a-f]{40})$', output, re.M)
     if not version or not commit:
@@ -639,6 +663,18 @@ def rust_component(binary):
 
 
 def cargo_crate_version(commit):
+    # A git commit names immutable source. Reuse only the verified package
+    # version from that commit, never the advisory list or a previous verdict.
+    try:
+        previous = load_report(STATE / 'last-completed-security.json') or {}
+        prior = previous.get('results', {}).get('audit', {})
+        for pair in [prior.get('rust_checks', {}), *prior.get('inactive_rust_checks', {}).values()]:
+            cargo = pair.get('cargo', {})
+            if (cargo.get('state') == 'checked' and cargo.get('commit') == commit
+                    and re.fullmatch(r'0\.\d+\.\d+', cargo.get('crate_version', ''))):
+                return cargo['crate_version']
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
     source = f'https://raw.githubusercontent.com/rust-lang/cargo/{commit}/Cargo.toml'
     with urlopen(source, timeout=20) as response:
         package = tomllib.load(response)['package']
@@ -670,12 +706,12 @@ def affected_rust_version(requirement, component):
     return all(matches), versions.pop()
 
 
-def rust_repository_audit(repo, evidence, findings):
+def rust_repository_audit(repo, evidence, findings, fetch=None):
     source = f'https://api.github.com/repos/rust-lang/{repo}/security-advisories'
     evidence.update(source=source, advisories_checked=0)
     page, seen = 1, set()
     while True:
-        records = json_url(f'{source}?state=published&per_page=100&page={page}')
+        records = (fetch or json_url)(f'{source}?state=published&per_page=100&page={page}')
         if not isinstance(records, list):
             raise ValueError('Expected a list of published advisories')
         for record in records:
@@ -714,17 +750,17 @@ def rust_repository_audit(repo, evidence, findings):
         page += 1
 
 
-def supplement_rust_audit(result, rust):
+def supplement_rust_audit(result, rust, *, retained=False, fetch=None):
     checks = {}
     for repo, binary in [('rust', 'rustc'), ('cargo', 'cargo')]:
         check = checks[repo] = {}
         try:
-            check.update(rust_component(binary))
+            check.update(rust_component(binary, rust['version']) if retained else rust_component(binary))
             if repo == 'rust' and check['version'] != rust['version']:
-                raise ValueError(f"Active rustc {check['version']} differs from Mise's audited {rust['version']}")
+                raise ValueError(f"Installed rustc {check['version']} differs from Mise's audited {rust['version']}")
             if repo == 'cargo':
                 check['crate_version'] = cargo_crate_version(check['commit'])
-            rust_repository_audit(repo, check, result['vulnerabilities'])
+            rust_repository_audit(repo, check, result['vulnerabilities'], fetch)
             check['state'] = 'checked'
         except Exception as error:
             # One unavailable source must preserve independent, confirmed findings.
@@ -738,9 +774,55 @@ def supplement_rust_audit(result, rust):
         result['state'] = 'advisories' if result['vulnerabilities'] else 'clear'
 
 
+def audit_installed(result):
+    """Report inactive matches separately so they never become active upgrade targets."""
+    inventory = json.loads(read_command([MISE, 'ls', '--installed', '--json']))
+    inactive = {(name, row['version']) for name, rows in inventory.items()
+                for row in rows if row.get('installed') and row['active'] is False}
+    active = {(name, row['version']) for name, rows in inventory.items()
+              for row in rows if row.get('installed') and row['active'] is True}
+    inactive -= active
+    retained = result['inactive_vulnerabilities'] = []
+    def is_retained(row):
+        return (row['tool'], row['version']) in inactive
+    retained.extend(row for row in result['vulnerabilities'] if is_retained(row))
+    result['vulnerabilities'] = [row for row in result['vulnerabilities'] if not is_retained(row)]
+    rust = [row for row in result['unchecked'] if row['tool'] == 'rust']
+    # Fetch each page once per scan. Resolve Cargo versions by the actual installed commit.
+    fetch = lru_cache(maxsize=32)(json_url)
+    errors = []
+    checked = set()
+    for row in rust:
+        version = row['version']
+        which = is_retained(row)
+        partial_result = dict(unchecked=[row], vulnerabilities=[])
+        supplement_rust_audit(partial_result, row, retained=which, fetch=fetch)
+        checks = partial_result['rust_checks']
+        if which:
+            result.setdefault('inactive_rust_checks', {})[version] = checks
+            retained.extend(dict(v, rust_toolchain=version) for v in partial_result['vulnerabilities'])
+        else:
+            result['rust_checks'] = checks
+            result['vulnerabilities'].extend(partial_result['vulnerabilities'])
+        if partial_result['state'] == 'failed':
+            errors.append(f"Rust {version} / {partial_result['error']}")
+        else:
+            checked.add(version)
+            result['unchecked'].remove(row)
+    if rust:
+        missing = sorted(v for name, v in inactive | active if name == 'rust' and v not in checked
+                         and not any(row['version'] == v for row in rust))
+        if missing:
+            errors.append('Missing Rust audit coverage for ' + ', '.join(missing))
+    if errors:
+        result.update(state='failed', error=' / '.join(errors))
+    else:
+        result['state'] = 'advisories' if result['vulnerabilities'] or retained else 'clear'
+
+
 def audit_tools(log, console):
     """Keep audit exit 1 with a valid finding distinct from an OSV or CLI failure."""
-    cmd = [str(MISE), '-C', str(HOME), 'audit', '--json']
+    cmd = [str(MISE), '-C', str(HOME), 'audit', '--inactive', '--json']
     log.write(f'\n[{now()}] {" ".join(cmd)}\n')
     if console.verbose:
         print('$ ' + ' '.join(cmd), file=console.stderr, flush=True)
@@ -770,10 +852,10 @@ def audit_tools(log, console):
         raise RuntimeError(f'Audit unavailable (exit {completed.returncode}). {plain(detail or error)}') from error
     result = {'state': 'advisories' if findings else 'clear', 'vulnerabilities': findings,
               'unchecked': unchecked, 'checked_at': now()}
-    rust = next((row for row in unchecked if row['tool'] == 'rust'), None)
-    if rust:
-        supplement_rust_audit(result, rust)
-        detail = json.dumps(result['rust_checks'])
+    if findings or unchecked:
+        audit_installed(result)
+    if result.get('rust_checks') or result.get('inactive_rust_checks'):
+        detail = json.dumps({k: result.get(k, {}) for k in ('rust_checks', 'inactive_rust_checks')})
         log.write(f'[{now()}] Rust repository advisory checks: {detail}\n')
         if console.verbose:
             print('Rust repository advisory checks: ' + detail, file=console.stderr, flush=True)
@@ -1845,6 +1927,87 @@ def doctor_health():
             'errors': errors, 'warnings': warnings, 'pending_update': pending}
 
 
+def verified_release():
+    git = ['git', '-C', CONFIG.parent]
+    installed = read_command([*git, 'rev-parse', 'HEAD'])
+    dirty = bool(read_command([*git, 'status', '--porcelain']))
+    remote = read_command([*git, 'ls-remote', '--exit-code', 'origin',
+                           'refs/heads/main', 'refs/heads/verified'])
+    refs = {ref: sha for sha, ref in (line.split() for line in remote.splitlines())}
+    verified, main = refs['refs/heads/verified'], refs['refs/heads/main']
+    detail = f"installed {installed[:10]}"
+    if dirty:
+        detail += ' with local edits'
+    if verified == installed:
+        detail += ' · matches verified'
+    else:
+        detail += f' · verified {verified[:10]} available · run mise run setup:sync'
+    if main != verified:
+        detail += f' · main {main[:10]} differs from verified'
+    return dict(state='healthy' if not dirty and installed == verified else 'warning',
+                detail=detail, installed=installed, verified=verified, main=main, dirty=dirty)
+
+
+def setup_signature(repositories):
+    """Observe the resources skipped by the repeat-run shortcut. Fail closed on missing data."""
+    root = CONFIG.parent
+    manifest = tomllib.loads(CONFIG.read_text())
+    if not repositories or set(repositories) != set(manifest['bootstrap']['repos']):
+        return
+    setup = repositories['~/.config/mise']
+    if any(row.get('dirty', True) for row in repositories.values()):
+        return
+    if read_command(['git', '-C', root, 'rev-parse', '--abbrev-ref', 'HEAD']) != 'verified':
+        return
+    if read_command(['git', '-C', root, 'rev-parse', 'origin/verified']) != setup['value']:
+        return
+    # Ignore no resources introduced by a local extension of the manifest.
+    paths = sorted(root.glob('config*.toml'))
+    if any('bootstrap' in tomllib.loads(path.read_text()) and path != CONFIG for path in paths):
+        return
+    if (root / 'conf.d').exists():
+        return
+    for name, expected in [('mise-maintenance', '--scheduled'), ('mise-tool-update', 'state = running')]:
+        service = 'dev.mise.' + name
+        if expected not in read_command(['/bin/launchctl', 'print', f'gui/{os.getuid()}/{service}']):
+            return
+        paths.append(HOME / 'Library/LaunchAgents' / (service + '.plist'))
+    if any(not path.is_file() for path in paths):
+        return
+    tools = json.loads(read_command([MISE, 'ls', '--global', '--current', '--json']))
+    if not tools or any(not rows or not all(r.get('installed') for r in rows) for rows in tools.values()):
+        return
+    if not read_command(['/usr/bin/xcode-select', '-p']):
+        return
+    helper = read_command(['git', 'config', '--global', '--get-all', 'credential.https://github.com.helper'])
+    email = read_command(['git', '-C', root, 'config', '--local', '--get', 'user.email'])
+    stat = MISE.stat()
+    # Hash gitconfig too. The empty first credential helper resets inherited helpers.
+    content = [setup['value'], stat.st_ino, stat.st_size, stat.st_mtime_ns, helper, email,
+               digest(HOME / '.gitconfig'), [(path.name, digest(path)) for path in paths]]
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
+
+
+def reconcile_setup(previous, repositories, force, apply):
+    def signature():
+        try:
+            return setup_signature(repositories)
+        except (KeyError, TypeError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return None
+
+    receipt = (previous or {}).get('results', {}).get('setup', {})
+    when = receipt.get('reconciled_at')
+    if not force and (previous or {}).get('state') == 'success' and when and receipt.get('signature'):
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(when)
+            if timedelta() <= age < timedelta(hours=24) and signature() == receipt['signature']:
+                return dict(state='current', mode='reused', reconciled_at=when, signature=receipt['signature'])
+        except (ValueError, TypeError):
+            pass
+    apply()
+    return dict(state='success', mode='full', reconciled_at=now(), signature=signature())
+
+
 def health():
     checks = {}
     def check(name, action):
@@ -1893,6 +2056,7 @@ def health():
         return {'state': 'healthy', 'detail': f'{age / 3600:.1f} hours ago', 'finished_at': report['finished_at']}
     check('scheduled-freshness', freshness)
     if CONFIG.is_file() and tomllib.loads(CONFIG.read_text()).get('vars', {}).get('host_maintenance'):
+        check('bootstrap-release', verified_release)
         check('package-previews', lambda: host_cleanup.health_preview(
             MISE, HOME, STATE, ENV, tomllib.loads(CONFIG.read_text())))
     return {'state': 'healthy' if all(c['state'] == 'healthy' for c in checks.values()) else 'attention-needed', 'checked_at': now(), 'checks': checks}
@@ -1944,7 +2108,12 @@ def show_health(console):
             console.say(f"Last complete security assessment · {latest.get('origin', 'update')} · {stamp}")
             console.say('  ' + plural(len(audit.get('vulnerabilities', [])), 'advisory', 'advisories')
                         + ' · ' + plural(deps.get('match_count', 0), 'dependency match', 'dependency matches'))
-            if audit.get('vulnerabilities') or deps.get('match_count'):
+            retained = audit.get('inactive_rust_checks', {})
+            if retained:
+                console.say('  Retained Rust checked · ' + ', '.join(retained))
+            if audit.get('inactive_vulnerabilities'):
+                console.say(f"  {len(audit['inactive_vulnerabilities'])} inactive matches · review with mise run maintenance:security")
+            if deps.get('match_count'):
                 console.say('  Review findings with mise run maintenance:dependencies')
     return 0 if report['state'] == 'healthy' else 1
 
@@ -2411,7 +2580,7 @@ def show_history(console, limit):
             console.say(f"{local}  {report['origin']:9} {report['state']:11} {changes} · {between} between runs · {errors}{audit_status}")
     return 0
 
-def run_audits(stage, log, console):
+def run_audits(stage, log, console, overlap=None):
     """Run independent lookups concurrently, with separate logs and serial reporting."""
     messages = io.StringIO()
 
@@ -2421,9 +2590,26 @@ def run_audits(stage, log, console):
         result['scan_seconds'] = round(time.monotonic() - start, 3)
         return result
 
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='inventory') as pool:
+    audit_log = io.StringIO()
+
+    def direct():
+        start = time.monotonic()
+        result = audit_tools(audit_log, console)
+        result['scan_seconds'] = round(time.monotonic() - start, 3)
+        return result
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='inventory') as pool:
         pending = pool.submit(collect)
-        stage('audit', lambda: audit_tools(log, console))
+        tools = pool.submit(direct)
+        if overlap:
+            overlap()
+
+        def finish_direct():
+            try:
+                return tools.result()
+            finally:
+                log.write(audit_log.getvalue())
+        stage('audit', finish_direct)
 
         def finish():
             try:
@@ -2527,6 +2713,7 @@ def dispatch(argv, scratch):
     parser.add_argument('--status', action='store_true', help='Print the most recent scheduled/manual run')
     parser.add_argument('--verbose', action='store_true', help='Stream command output as well as saving the log')
     parser.add_argument('--json', action='store_true', dest='json_output', help='Print only the structured report on stdout')
+    parser.add_argument('--sync', action='store_true', help='Force full bootstrap reconciliation')
     parser.add_argument('--scheduled', action='store_true', help='Tag this invocation as a launchd run')
     parser.add_argument('--dependencies', action='store_true', help='Read dependency findings from the last update')
     parser.add_argument('--tool', metavar='NAME', help='Show dependency findings for one tool')
@@ -2745,7 +2932,7 @@ def dispatch(argv, scratch):
                 # A fresh process reads the pulled manifest before applying it.
                 # Native packages use their guarded per-package stages below.
                 # Reloading our own LaunchAgent would interrupt this process.
-                # Dotfiles (including their font hook) have a dedicated stage.
+                # Font staging and dotfile deployment have a dedicated stage.
                 # Run desktop app and completion hooks after upgrading tools.
                 skip = 'packages,dotfiles'
                 if args.scheduled:
@@ -2754,7 +2941,14 @@ def dispatch(argv, scratch):
                 if 'mise' in report['errors']:
                     step('setup', blocked_tools)
                 else:
-                    step('setup', lambda: command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env))
+                    def setup():
+                        def apply():
+                            command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env)
+                        if managed:
+                            repos = report['results']['shell-repositories'].get('after') or {}
+                            return reconcile_setup(previous, repos, args.sync or args.scheduled or bool(report['errors']), apply)
+                        return apply()
+                    step('setup', setup)
             else:
                 step('mise', lambda: command([MISE, 'version', '--json'], log))
             def global_tools():
@@ -2775,35 +2969,42 @@ def dispatch(argv, scratch):
             step('tools', blocked_tools if 'mise' in report['errors'] else global_tools)
             manifest = tomllib.loads(CONFIG.read_text())
             packages = manifest['bootstrap']['packages']
-            if managed and not report.get('interrupted'):
-                try:
-                    packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
-                except Exception as error:
-                    def failed_packages(message=str(error)):
-                        raise RuntimeError(f'Cannot resolve effective packages: {message}')
-                    step('package-previews',failed_packages)
-                    packages = getattr(error, 'confirmed', {})
-            # Only metadata overlaps the independent OSV checks. Bundle checks,
-            # mounts and installs always run on the main thread, in manifest order.
-            pending = scratch['stack'].enter_context(maintenance_support.metadata(
-                packages, VENDOR_APPS if managed and not report.get('interrupted') else {}, vendor_release))
+            pending = {}
+
+            def independent_work():
+                # Audits read the now-stable global tool store. All installers stay
+                # serialized on the main thread. Rustup waits for both readers.
+                nonlocal packages, pending
+                if managed and not report.get('interrupted'):
+                    try:
+                        packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
+                    except Exception as error:
+                        def failed_packages(message=str(error)):
+                            raise RuntimeError(f'Cannot resolve effective packages: {message}')
+                        step('package-previews',failed_packages)
+                        packages = getattr(error, 'confirmed', {})
+                pending = scratch['stack'].enter_context(maintenance_support.metadata(
+                    packages, VENDOR_APPS if managed and not report.get('interrupted') else {}, vendor_release))
+                if not args.check:
+                    step('shell-completions', lambda: refresh_completions(command,log))
+                if args.check:
+                    step('variable-fonts', lambda: command([sys.executable, CONFIG.parent / 'scripts/google-fonts.py', '--check'], log, timeout=300))
+                else:
+                    def deploy_dotfiles():
+                        command([sys.executable, CONFIG.parent / 'scripts/google-fonts.py'], log, timeout=300)
+                        return command([MISE, 'bootstrap', '--only', 'dotfiles', '--skip-dirty', '-y'], log, timeout=300)
+                    step('variable-fonts', deploy_dotfiles)
+                step('marktext', lambda: marktext(args.check, log, console=console))
+                if manifest.get('vars', {}).get('pymol_native'):
+                    step('pymol', lambda: pymol(args.check, log, console))
+                if manifest.get('vars', {}).get('backplane_native'):
+                    step('backplane', lambda: backplane_release.maintain(HOME, args.check, partial(command, log=log)))
+
             if not report.get('interrupted'):
-                run_audits(step, log, console)
+                run_audits(step, log, console, independent_work)
             if 'rust' in tomllib.loads(CONFIG.read_text()).get('tools', {}):
                 step('rustup', blocked_tools if 'mise' in report['errors'] else lambda: command([HOME / '.cargo/bin/rustup', 'check'] if args.check else [HOME / '.cargo/bin/rustup', 'self', 'update'], log, timeout=600))
 
-            if not args.check:
-                step('shell-completions', lambda: refresh_completions(command,log))
-            if args.check:
-                step('variable-fonts', lambda: command([sys.executable, CONFIG.parent / 'scripts/google-fonts.py', '--check'], log, timeout=300))
-            else:
-                step('variable-fonts', lambda: command([MISE, 'bootstrap', '--only', 'dotfiles', '--skip-dirty', '-y'], log, timeout=300))
-            step('marktext', lambda: marktext(args.check, log, console=console))
-            manifest = tomllib.loads(CONFIG.read_text())
-            if manifest.get('vars', {}).get('pymol_native'):
-                step('pymol', lambda: pymol(args.check, log, console))
-            if manifest.get('vars', {}).get('backplane_native'):
-                step('backplane', lambda: backplane_release.maintain(HOME, args.check, partial(command, log=log)))
             for key in packages:
                 if key.startswith('macos-app:') and key != 'macos-app:marktext':
                     def unsupported_app():

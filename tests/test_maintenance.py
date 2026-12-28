@@ -806,9 +806,9 @@ class AuditTests(unittest.TestCase):
     def audit(self, code, stdout, stderr=''):
         result = maintenance.subprocess.CompletedProcess([], code, stdout, stderr)
         log = io.StringIO()
-        with patch.object(maintenance.subprocess, 'run', return_value=result) as cmd:
+        with patch.object(maintenance.subprocess, 'run', return_value=result) as cmd, patch.object(maintenance, 'read_command', return_value='{}'):
             report = maintenance.audit_tools(log, maintenance.Console())
-        self.assertEqual(cmd.call_args.args[0], [str(maintenance.MISE), '-C', str(maintenance.HOME), 'audit', '--json'])
+        self.assertEqual(cmd.call_args.args[0], [str(maintenance.MISE), '-C', str(maintenance.HOME), 'audit', '--inactive', '--json'])
         self.assertIn(stdout, log.getvalue())
         return report
 

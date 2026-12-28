@@ -20,7 +20,7 @@ class TaskFlagsTests(unittest.TestCase):
             'maintenance:storage': (['--storage'], ['--json']),
             'maintenance:security': (['--security'], ['--verbose', '--json', '--apply']),
             'maintenance:cleanup': (['--cleanup'], ['--json', '--apply']),
-            'setup:sync': ([], ['--verbose', '--json']),
+            'setup:sync': (['--sync'], ['--verbose', '--json']),
             'maintenance:check': (['--check'], ['--verbose', '--json']),
             'maintenance:status': (['--status'], ['--verbose', '--json']),
             'maintenance:health': (['--health'], ['--json']),

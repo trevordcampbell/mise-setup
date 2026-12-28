@@ -3,13 +3,36 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 11 * * 2'
   workflow_dispatch:
+    inputs:
+      upstream:
+        description: Test upstream shell revisions in addition to pinned ones
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref }}
+  group: verify-${{ (github.event_name == 'schedule' || inputs.upstream) && 'weekly' || 'ci' }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          install: false
+          cache: false
+      - name: Validate workflow and Dependabot configuration
+        env:
+          MISE_MINIMUM_RELEASE_AGE: 24h
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise x arbitre@latest -- arbitre --profile correctness --shellcheck '' --no-color
   verify:
     strategy:
       fail-fast: false
@@ -17,7 +40,7 @@ jobs:
         include:
           - os: ubuntu-latest
             python: '3.11'
-            mise: '2026.11.12'
+            mise: '2026.12.20'
           - os: macos-26
             python: '3.15'
     runs-on: ${{ matrix.os }}
@@ -77,10 +100,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tests/shell_smoke.sh
+      - name: Test current upstream shell revisions in a disposable home
+        if: runner.os == 'macOS' && (github.event_name == 'schedule' || inputs.upstream)
+        run: bash tests/shell_smoke.sh --upstream
   promote:
     name: Publish the tested bootstrap revision
-    needs: verify
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.verify.result == 'success'
+    needs: [verify, workflows]
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.upstream)) && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.workflows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

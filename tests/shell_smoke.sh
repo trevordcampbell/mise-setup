@@ -15,15 +15,23 @@ for name in .zprofile .zshrc .p10k.zsh .bashrc; do
   ln -s "$repo/dotfiles/$name" "$name"
 done
 
+case "${1:-}" in
+  --upstream) upstream=true ;;
+  '') upstream=false ;;
+  *) echo 'Expected --upstream or no flag' >&2; exit 2 ;;
+esac
 checkout() {
+  local ref="$3"
+  if "$upstream"; then ref=refs/heads/master; fi
   git init -q "$1"
-  git -C "$1" fetch -q --depth=1 "https://github.com/$2.git" "$3"
-  git -C "$1" checkout -q --detach "$3"
+  git -C "$1" fetch -q --depth=1 "https://github.com/$2.git" "$ref"
+  git -C "$1" checkout -q --detach FETCH_HEAD
+  git -C "$1" rev-parse HEAD
 }
-checkout .oh-my-zsh ohmyzsh/ohmyzsh 85eb471f60886ff4344dc7ede65b247640ccb287
+checkout .oh-my-zsh ohmyzsh/ohmyzsh aa66aabd6b64e90c66d9e177bcd0d8e01c0201a5
 checkout .oh-my-zsh/custom/themes/powerlevel10k romkatv/powerlevel10k 00919c410b0b831044202028b0d77caa1a3a2f5a
 checkout .oh-my-zsh/custom/plugins/zsh-autosuggestions zsh-users/zsh-autosuggestions 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
-checkout .oh-my-zsh/custom/plugins/zsh-syntax-highlighting zsh-users/zsh-syntax-highlighting 0c549153c86faeac6078497c9c34a4abb11da001
+checkout .oh-my-zsh/custom/plugins/zsh-syntax-highlighting zsh-users/zsh-syntax-highlighting 018091c7374aaa1ff5dd352e9c180fbe3dcdab28
 
 # Keep CI independent of the Mac casks and the full desktop manifest.
 printf '%s\n' '[tools]' 'python = "3.13"' 'node = "22"' 'fzf = "0.76.0"' 'eza = "0.23.5"' > .config/mise/config.toml

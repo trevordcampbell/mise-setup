@@ -32,6 +32,7 @@ DISABLE_AUTOUPDATER = "1"
 AGY_CLI_DISABLE_AUTO_UPDATE = "true"
 
 [tools]
+arbitre = "latest"
 7zip = "latest"
 node = "latest"
 python = "latest"
@@ -85,6 +86,7 @@ osv-scanner = "latest"
 
 [bootstrap.services.mise-tool-update]
 builtin = "tool-update"
+requires_tools = true
 
 [vars]
 # Official release fields are resolved into local state, never committed here.
@@ -175,7 +177,7 @@ run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 
 # Live shell files are links into this global-config checkout.
 [dotfiles]
-"~/Library/Fonts/*.ttf" = { source = "~/.local/share/mise/font-sources/fonts/*.ttf", mode = "copy", permissions = "0644" }
+"~/Library/Fonts/*.ttf" = { source = "~/.local/share/mise/font-sources/fonts/*.ttf", mode = "copy", permissions = "0644", requires_tools = true }
 "~/.zshrc" = { source = "~/.config/mise/dotfiles/.zshrc", mode = "symlink" }
 "~/.zprofile" = { source = "~/.config/mise/dotfiles/.zprofile", mode = "symlink" }
 "~/.p10k.zsh" = { source = "~/.config/mise/dotfiles/.p10k.zsh", mode = "symlink" }
@@ -213,16 +215,29 @@ dir="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions"
 mkdir -p "$dir"
 tmp=$(mktemp "$dir/.codex-completion.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
-"$codex_bin" completion zsh > "$tmp"
+# Render a static file so using Tab needs neither experimental settings nor a subprocess.
+valid_completion() {
+  grep -q '^#compdef codex' "$tmp" && zsh -n "$tmp"
+}
+if ! MISE_EXPERIMENTAL=1 "$mise" -C "$HOME" -E shellgen completion zsh --tool codex > "$tmp" || ! valid_completion; then
+  "$codex_bin" completion zsh > "$tmp"
+  valid_completion || exit 1
+fi
 if ! cmp -s "$tmp" "$dir/_codex"; then
   mv -f "$tmp" "$dir/_codex"
 fi
 '''
 
 [bootstrap.hooks]
-# Install tools before fonts and RunAtLoad update jobs on a fresh machine.
-pre-packages = '"$HOME/.local/bin/mise" -C "$HOME" install'
-post-tools = '"$HOME/.local/bin/mise" -C "$HOME" run github:credentials'
+# The separate RunAtLoad maintenance agent needs Python even on a fresh Mac.
+pre-packages = '"$HOME/.local/bin/mise" -C "$HOME" install python'
+post-tools = '''
+set -eu
+"$HOME/.local/bin/mise" -C "$HOME" run github:credentials
+if [ "${HOST_MAINTENANCE_POST_UPGRADE:-0}" != 1 ]; then
+  "$HOME/.local/bin/mise" -C "$HOME" run fonts:sync
+fi
+'''
 # Maintenance performs these actions after upgrading the tool binaries.
 final = '''
 if [ "${HOST_MAINTENANCE_POST_UPGRADE:-0}" != 1 ]; then
@@ -232,7 +247,6 @@ if [ "${HOST_MAINTENANCE_POST_UPGRADE:-0}" != 1 ]; then
   "$HOME/.local/bin/mise" -C "$HOME" run shell:completions
 fi
 '''
-pre-dotfiles = '"$HOME/.local/bin/mise" -C "$HOME" run fonts:sync'
 
 [tasks."fonts:sync"]
 description = "Stage complete official Google variable font families"
@@ -252,11 +266,21 @@ run = '"$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scr
 [tasks."github:credentials"]
 description = "Configure stable GitHub credentials and noreply commit email"
 dir = "~"
-run = [
-  'git -C "$HOME/.config/mise" config user.email 55037769+trevordcampbell@users.noreply.github.com',
-  'git config --global --replace-all credential.https://github.com.helper ""',
-  "git config --global --add credential.https://github.com.helper '!$HOME/.local/share/mise/shims/gh auth git-credential'",
-]
+run = '''
+set -eu
+repo="$HOME/.config/mise"
+email=55037769+trevordcampbell@users.noreply.github.com
+if [ "$(git -C "$repo" config --local --get user.email || :)" != "$email" ]; then
+  git -C "$repo" config --local user.email "$email"
+fi
+key=credential.https://github.com.helper
+helper='!$HOME/.local/share/mise/shims/gh auth git-credential'
+current=$(git config --global --get-all "$key") || [ "$?" = 1 ]
+if [ "$current" != "$(printf '\n%s' "$helper")" ]; then
+  git config --global --replace-all "$key" ""
+  git config --global --add "$key" "$helper"
+fi
+'''
 
 [tasks."setup:sync"]
 raw = true
@@ -267,7 +291,7 @@ usage = '''
 flag "--verbose" help="Show each stage and stream command output"
 flag "--json" help="Print the structured report on stdout"
 '''
-run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh"'
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --sync'
 
 [tasks."maintenance:health"]
 raw = true

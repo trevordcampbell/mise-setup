@@ -1,0 +1,2 @@
+[completions]
+codex = { run = "codex completion {shell}", shells = ["zsh"] }
