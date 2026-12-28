@@ -31,7 +31,7 @@ jobs:
       - id: pins
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/check-action-update.py
+        run: python3 scripts/check_action_update.py
 
   merge:
     needs: validate
@@ -46,6 +46,7 @@ jobs:
       - name: Merge just the checked revision and verify the resulting main commit
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
           NUMBER: ${{ needs.validate.outputs.number }}
           HEAD_SHA: ${{ needs.validate.outputs.head }}
         run: |
@@ -55,4 +56,4 @@ jobs:
           gh api --method PUT "$repo/pulls/$NUMBER/merge" \
             -f sha="$HEAD_SHA" -f merge_method=squash | jq -e '.merged == true'
           # A merge by GITHUB_TOKEN does not itself start push workflows.
-          gh workflow run verify.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run verify.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run="$SOURCE_RUN" -f source_pr="$NUMBER"

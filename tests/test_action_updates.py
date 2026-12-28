@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location('pins', Path(__file__).resolve().parents[1] / 'scripts/check-action-update.py')
+SPEC = importlib.util.spec_from_file_location('pins', Path(__file__).resolve().parents[1] / 'scripts/check_action_update.py')
 pins = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pins)
 NAME = 'actions/checkout'

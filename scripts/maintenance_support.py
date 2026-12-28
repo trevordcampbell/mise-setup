@@ -7,6 +7,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -175,3 +176,15 @@ def completions(mise, home, state, env, command, write):
         raise RuntimeError('Missing completion output after refresh')
     write(stamp, json.dumps(after))
     return dict(state='success', detail='Refreshed shell completions')
+
+
+NATIVE_AVAILABILITY_NOTE = 'Native check could not prove an eligible update; see the detailed log.'
+
+
+def replacement_app(note):
+    match = re.match(r'brew-cask: replacing (/.+?\.app) — macOS may revoke Privacy & Security permissions for this app\b', note)
+    return match[1] if match else None
+
+
+def retry_notice(note):
+    return re.fullmatch(r'HTTP GET https://\S+ attempt \d+ failed after \S+ \(transient\): .+; retrying in \S+', note)

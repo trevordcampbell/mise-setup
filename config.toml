@@ -282,6 +282,27 @@ if [ "$current" != "$(printf '\n%s' "$helper")" ]; then
 fi
 '''
 
+[tasks."setup:verify"]
+raw = true
+quiet = true
+description = "Verify this Mac's bootstrap or a trusted development checkout in a disposable home"
+dir = "~"
+usage = '''
+flag "--full" help="Also exercise fresh restore, runtime installs and shell startup on macOS"
+flag "--repo <path>" help="Trusted development checkout (defaults to the installed configuration)"
+'''
+run = '''
+set -eu
+repo="${usage_repo:-$HOME/.config/mise}"
+case "$repo" in
+  /*) ;;
+  *) repo="${MISE_ORIGINAL_CWD:-$PWD}/$repo" ;;
+esac
+set -- --repo "$repo"
+if [ "${usage_full:-false}" = true ]; then set -- "$@" --full; fi
+exec "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/verify_setup.py" "$@"
+'''
+
 [tasks."setup:sync"]
 raw = true
 quiet = true

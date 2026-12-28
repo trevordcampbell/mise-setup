@@ -277,7 +277,7 @@ git commit -m "Update host setup"
 git push origin main
 ```
 
-Only a successful push or explicitly dispatched verification on the latest `main` revision promotes it. The write job runs separately after Linux and macOS verification. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. For an unassigned hosted macOS runner, the retry workflow checks the job annotation, revision and run attempt. It retries only that job and its dependents, at most twice. A test failure, manual cancellation, superseded revision or missing evidence blocks the retry. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
+Only a successful push or explicitly dispatched verification on the latest `main` revision promotes it. The write job runs separately after all required checks for that exact revision pass. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. For an unassigned hosted macOS runner, the retry workflow checks the job annotation, revision and run attempt. It retries only that job and its dependents, at most twice. A test failure, manual cancellation, superseded revision or missing evidence blocks the retry. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
 
 To undo a released change, use a clean development checkout on `main`. Choose a previously verified full SHA from `git tag --list 'verified-*'`. Run `sh scripts/rollback-verified.sh FULL_SHA`, review the resulting commit and push it to `main` for the same verification. This restores the tracked configuration tree in a new commit. It leaves application data, installed versions and local preferences alone.
 
@@ -285,13 +285,13 @@ Use `mise run maintenance:health` to compare the installed revision to GitHub’
 
 ## GitHub Actions updates
 
-The verification workflow runs `mise x arbitre@latest -- arbitre --profile correctness --shellcheck '' --no-color` alongside the test matrix. Arbitre is also a managed global tool. Weekly checks on Tuesday exercise both pinned and current upstream shell plugins in disposable homes. Trigger these checks manually with `gh workflow run verify.yml -f upstream=true`. These runs cannot publish a new revision.
+The verification workflow runs `mise x arbitre@latest -- arbitre --profile correctness --shellcheck '' --no-color` alongside the test matrix. Arbitre is also a managed global tool. Every day at 09:41 UTC, GitHub requests a full restore test on the published `verified` revision. Tuesday adds a check against current upstream shell plugins. The default full probe can also run with `gh workflow run verify.yml -f published=true`. To exercise upstream plugins on main, use `gh workflow run verify.yml -f upstream=true`. These runs cannot publish a new revision.
 
 Dependabot checks for action releases every day at 00:17 Toronto time, ahead of the 03:00 Mac maintenance window. Routine releases have a one-day cooldown and share a pull request. Keep each external action on a full commit SHA with a full version comment, e.g. `owner/action@<40-character SHA> # v1.2.3`.
 
 After Linux and macOS pass, a separate job reads the proposed files as data. It accepts only changes to existing pins that match each publisher’s latest stable release, including major releases. It checks the PR author, repository, tested revision and target branch. Changes to commands, permissions, action names, other files, or stale revisions require review. Job credentials come from GitHub. No personal access token is needed.
 
-The merge job checks the current base and merges only the tested head. It explicitly starts verification on `main` because GitHub suppresses push workflows for merges performed with the workflow token. Both platforms must pass again before the Mac can pick up the new revision. After both capacity retries are exhausted, inspect the cancelled job before retrying. To retry verification of a merged change, run `gh workflow run verify.yml --ref main`.
+The merge job checks the current base and merges only the tested head. It explicitly starts verification on `main` because GitHub suppresses push workflows for merges performed with the workflow token. Both Linux versions and Arbitre run again. The trusted bot dispatch may reuse the original macOS job for six hours only for an exact tree match with the tested PR merge. The policy checks the publisher pins again, the bot identity and merge, the PR base and head, the checked out merge parents, the two successful macOS smoke steps, and the entire tree. Changed or missing evidence requires a new Mac job. After both capacity retries are exhausted, inspect the cancelled job before retrying. To retry verification of a merged change, run `gh workflow run verify.yml --ref main`.
 
 ## GitHub authentication
 
@@ -300,6 +300,22 @@ Mise asks the installed global GitHub CLI for authentication only for github.com
 Tokens, passwords, SSH keys, shell histories, recordings, and app data are not stored here. Keep machine-specific private shell settings in `~/.config/zsh/local.zsh`, which the Zsh startup file sources if present. GitHub authentication stays in GitHub CLI's local credential storage. Sign in with `mise exec -- gh auth login --hostname github.com --git-protocol https --web` when you want to push changes; reading and restoring this public repository works without authentication. This checkout uses GitHub's noreply commit identity to avoid exposing a personal email address. The previous public dotfiles repository remains a historical snapshot; this repository is now the active configuration.
 
 ## Verification
+
+Run these commands on your Mac. The default target is the installed checkout. Use `--repo` for your own trusted development copy, including uncommitted working files. Tests execute code from that checkout. A temporary home keeps test settings separate from the live configuration.
+
+```sh
+mise run setup:verify
+mise run setup:verify --full
+mise run setup:verify --repo . --full
+```
+
+The default check runs Arbitre, shell syntax checks, configuration and task validation, and the test suite. Full mode adds a fresh restore, downloads of current runtime bundles and a shell test with the pinned plugins. Local checks never publish a revision.
+
+### What requires macOS
+
+The planner compares the entire unpublished delta against `origin/verified`. Only regular-file edits or additions on the exact allowlist in `scripts/verification.py` can use Linux alone. This includes the README, isolated terminal and reporting helpers, numeric comparisons and selected portable tests. Changes to the manifest, workflows, shell, installations, orchestration or policy require the full matrix. So do unknown paths, deletions, file mode changes and inconclusive comparisons. Manual verification of main always requests macOS except for validated Dependabot reuse.
+
+`mise run maintenance:health` reports the latest main verification, pending runner waits and last confirmed restore. Its JSON includes run links under `checks.bootstrap-ci`. Missing evidence, failed probes and restores older than 48 hours warrant attention. When a workflow is still queued the installed revision remains in place.
 
 The macOS workflow runs the full terminal doctor in a temporary home with real Zsh plugins, Mise, fzf, eza, Python and Node. Small completion fixtures stand in for the desktop tools absent from the runner. The installed doctor checks the live completion files.
 
@@ -310,4 +326,4 @@ mise -C "$HOME" doctor
 mise -C "$HOME" bootstrap --dry-run
 ```
 
-GitHub Actions tests pushes to main and pull requests on Linux with Python 3.11 and the compatibility Mise version, plus Apple Silicon macOS with Python 3.15 and the current Mise release. Verification jobs use read-only repository permissions. Only the promotion job gets contents write permission on a successful main push. The disposable macOS test previews bootstrap, exercises supported machine-local exclusions and file change hooks on temporary fixtures, and verifies the current interpreter bundles. It never applies the desktop manifest.
+GitHub Actions always tests Linux with Python 3.11 on the compatibility Mise version and Python 3.15 on current Mise. Full verification also tests macOS 26 on Apple Silicon with Python 3.15 and current Mise. Verification jobs use read-only repository permissions. Only the promotion job gets contents write permission on a successful main push. The disposable macOS test previews bootstrap, exercises supported machine-local exclusions and file change hooks on temporary fixtures, and verifies the current interpreter bundles. It never applies the desktop manifest.
