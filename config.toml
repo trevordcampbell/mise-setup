@@ -286,10 +286,12 @@ fi
 [tasks."setup:verify"]
 raw = true
 quiet = true
-description = "Verify this Mac's bootstrap or a trusted development checkout in a disposable home"
+description = "Select checks from the full unpublished diff and verify a trusted setup checkout"
 dir = "~"
 usage = '''
-flag "--full" help="Also exercise fresh restore, runtime installs and shell startup on macOS"
+flag "--full" help="Always exercise fresh restore, runtime installs and shell startup on macOS"
+flag "--quick" help="Only run the local portable checks, without changing CI requirements"
+flag "--plan" help="Explain the local test selection without running it"
 flag "--repo <path>" help="Trusted development checkout (defaults to the installed configuration)"
 '''
 run = '''
@@ -301,7 +303,30 @@ case "$repo" in
 esac
 set -- --repo "$repo"
 if [ "${usage_full:-false}" = true ]; then set -- "$@" --full; fi
+if [ "${usage_quick:-false}" = true ]; then set -- "$@" --quick; fi
+if [ "${usage_plan:-false}" = true ]; then set -- "$@" --plan; fi
 exec "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/verify_setup.py" "$@"
+'''
+
+[tasks."setup:publish"]
+raw = true
+quiet = true
+description = "Verify and push committed main changes from a trusted setup checkout"
+dir = "~"
+usage = '''
+flag "--repo <path>" help="Development checkout (defaults to the invoking directory)"
+flag "--sync" help="Fast-forward this Mac's clean setup checkout in the background after publication"
+'''
+run = '''
+set -eu
+repo="${usage_repo:-.}"
+case "$repo" in
+  /*) ;;
+  *) repo="${MISE_ORIGINAL_CWD:-$PWD}/$repo" ;;
+esac
+set -- --repo "$repo"
+if [ "${usage_sync:-false}" = true ]; then set -- "$@" --sync; fi
+exec "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/publish_setup.py" "$@"
 '''
 
 [tasks."setup:sync"]

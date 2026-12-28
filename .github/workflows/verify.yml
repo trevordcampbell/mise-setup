@@ -29,8 +29,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ (github.event_name == 'schedule' || inputs.upstream || inputs.published) && 'probe' || 'ci' }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the running push and only the newest pending push. A portable follow-up
+  # can use the first push's Mac result even if publication was superseded.
+  group: verify-${{ (github.event_name == 'schedule' || inputs.published) && 'published' || inputs.upstream && 'upstream' || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -43,6 +45,7 @@ jobs:
       matrix: ${{ steps.scope.outputs.matrix }}
       target: ${{ steps.scope.outputs.target }}
       mode: ${{ steps.scope.outputs.mode }}
+      evidence: ${{ steps.scope.outputs.evidence }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +55,7 @@ jobs:
       - id: scope
         env:
           INPUTS: ${{ toJSON(inputs) }}
-          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.token || '' }}
+          GH_TOKEN: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]')) && github.token || '' }}
         run: python3 scripts/verification.py
   workflows:
     needs: plan
@@ -74,7 +77,7 @@ jobs:
         run: mise x arbitre@latest -- arbitre --profile correctness --shellcheck '' --no-color
   verify:
     needs: plan
-    name: verify (${{ matrix.os }}, ${{ matrix.python }}) / ${{ needs.plan.outputs.mode }} / ${{ needs.plan.outputs.target }}
+    name: verify (${{ matrix.os }}, ${{ matrix.python }}) / ${{ needs.plan.outputs.mode }} / ${{ needs.plan.outputs.target }}${{ needs.plan.outputs.evidence }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -110,12 +113,6 @@ jobs:
           for source in scripts/*.sh; do
             sh -n "$source"
           done
-      - name: Test without an installed host setup
-        shell: bash
-        run: |
-          empty_home=$(mktemp -d)
-          HOME="$empty_home" python -m unittest discover -s tests -p 'test_*.py' -v
-          python -m compileall -q scripts tests
       - name: Validate configuration and task graph without applying it
         shell: bash
         env:
@@ -126,16 +123,24 @@ jobs:
         run: |
           python scripts/check-config.py
           mise tasks validate --errors-only
-      - name: Verify the macOS restore plan and current runtime bundles
-        if: runner.os == 'macOS'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python tests/restore_smoke.py
-      - name: Verify the full terminal doctor with pinned plugins
-        if: runner.os == 'macOS'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash tests/shell_smoke.sh
+      # Each suite allocates a private home. Keep distinct names for evidence checks.
+      - parallel:
+          - name: Test without an installed host setup
+            shell: bash
+            run: |
+              empty_home=$(mktemp -d)
+              HOME="$empty_home" python -m unittest discover -s tests -p 'test_*.py' -v
+              python -m compileall -q scripts tests
+          - name: Verify the macOS restore plan and current runtime bundles
+            if: runner.os == 'macOS'
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+            run: python tests/restore_smoke.py
+          - name: Verify the full terminal doctor with pinned plugins
+            if: runner.os == 'macOS'
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+            run: bash tests/shell_smoke.sh
       - name: Test current upstream shell revisions in a disposable home
         if: runner.os == 'macOS' && (github.event.schedule == '41 9 * * 2' || inputs.upstream)
         run: bash tests/shell_smoke.sh --upstream
@@ -152,4 +157,4 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
-      - run: sh scripts/promote-verified.sh "$GITHUB_SHA"
+      - run: sh scripts/promote-verified.sh "$GITHUB_SHA" --if-current

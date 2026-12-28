@@ -10,7 +10,7 @@ from unittest.mock import patch
 from scripts import verification as policy
 
 
-class ScopeTests(unittest.TestCase):
+class TestRepo(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -34,6 +34,22 @@ class ScopeTests(unittest.TestCase):
 
     def mode(self, event='push', actor='owner', inputs=None):
         return policy.choose(event, actor, 'owner/repo', inputs or {}, self.git('rev-parse', 'HEAD'))[0]
+
+
+class ScopeTests(TestRepo):
+    def test_local_worktree(self):
+        repo=Path.cwd()
+        self.assertEqual(policy.local_plan(repo)[0],'quick')
+        (repo/'README.md').write_text('unstaged')
+        self.assertEqual(policy.local_plan(repo)[0],'portable')
+        (repo/'config.toml').write_text('untracked')
+        self.assertIn('config.toml',policy.local_plan(repo)[1])
+        self.git('add','config.toml')
+        self.assertEqual(policy.local_plan(repo)[0],'full')
+        (repo/'config.toml').unlink()
+        self.assertEqual(policy.local_plan(repo)[0],'full')
+        self.git('update-ref','-d','refs/remotes/origin/verified')
+        self.assertEqual(policy.local_plan(repo)[0],'full')
 
     def test_full_unpublished_delta_including_earlier_host_change(self):
         self.assertEqual(self.mode(), 'full')
@@ -133,3 +149,69 @@ class ReuseTests(unittest.TestCase):
                 (self.inputs, dict(source_run='22')), (self.inputs, dict(source_pr='unknown'))]:
             with self.subTest(change=difference), patch.dict(source,difference):
                 self.assertEqual(self.mode(), 'full')
+
+
+class FollowupTests(TestRepo):
+    def setUp(self):
+        super().setUp()
+        self.commit('config.toml', 'new host')
+        self.source = self.git('rev-parse', 'HEAD')
+        self.commit('README.md', 'followup')
+        self.run_info = dict(id=23, event='push', head_branch='main', status='completed', conclusion='success',
+                             head_sha=self.source, head_repository=dict(full_name='owner/repo'),
+                             path='.github/workflows/verify.yml')
+        self.job = dict(run_id=23, name='verify (macos-26, 3.15) / full / '+self.source,
+                        labels=['macos-26'], head_sha=self.source, status='completed', conclusion='success',
+                        completed_at=datetime.now(timezone.utc).isoformat(),
+                        steps=[dict(name=name, conclusion='success') for name in policy.MAC_STEPS])
+        self.runs = [dict(self.run_info, id=24, conclusion=None), self.run_info]
+        self.data = dict(total_count=1, jobs=[self.job])
+
+    def selection(self, event='push'):
+        def fetch(path):
+            if 'workflows/verify.yml/' in path:
+                return dict(workflow_runs=self.runs)
+            self.assertIn('/runs/23/jobs?', path)
+            return self.data
+        with patch.object(policy,'api',side_effect=fetch):
+            return policy.choose(event, 'owner', 'owner/repo', {}, self.git('rev-parse','HEAD'), push_id=24)
+
+    def test_portable_followup(self):
+        self.assertEqual(self.selection()[0], 'followup')
+        self.assertNotIn(policy.MAC, policy.matrix('followup')['include'])
+        self.assertEqual(self.selection('pull_request')[0], 'full')
+        self.commit('scripts/reporting.py','more')
+        self.assertEqual(self.selection()[0], 'followup')
+        self.commit('config.toml','different host')
+        self.assertEqual(self.selection()[0], 'full')
+
+    def test_invalid_mac_source(self):
+        for info, change in [
+                (self.job, dict(steps=self.job['steps'][:1])), (self.job,dict(head_sha='a'*40)),
+                (self.job, dict(labels=['ubuntu-latest'])), (self.job, dict(run_id=99)),
+                (self.job, dict(completed_at='2000-01-01T00:00:00Z')),
+                (self.job, dict(conclusion='failure')), (self.job,dict(name='fake')),
+                (self.run_info,dict(conclusion='failure')), (self.run_info,dict(event='pull_request')),
+                (self.run_info,dict(head_repository=dict(full_name='fork/repo'))),
+                (self.run_info,dict(path='other')), (self.run_info,dict(head_branch='other')),
+                (self.data,dict(total_count=2)), (self.data, dict(jobs=[self.job]*2,total_count=2))]:
+            with self.subTest(change=change), patch.dict(info,change):
+                self.assertEqual(self.selection()[0], 'full')
+        self.git('update-ref','refs/remotes/origin/verified',self.source)
+        self.assertEqual(self.selection()[0], 'portable')
+
+
+class ParallelTests(unittest.TestCase):
+    def test_waits_for_all_checks_and_propagates_failure(self):
+        from threading import Barrier
+        from scripts.verify_setup import together
+        started = Barrier(3,timeout=5)
+        done = []
+        def check(name):
+            started.wait()
+            done.append(name)
+            if name != 'unit':
+                raise ValueError(name + ' failed')
+        with self.assertRaisesRegex(RuntimeError, 'restore failed\nshell failed'):
+            together(check, [('unit',),('restore',),('shell',)])
+        self.assertEqual(sorted(done),['restore','shell','unit'])

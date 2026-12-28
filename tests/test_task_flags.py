@@ -21,6 +21,8 @@ class TaskFlagsTests(unittest.TestCase):
             'maintenance:security': (['--security'], ['--verbose', '--json', '--apply']),
             'maintenance:cleanup': (['--cleanup'], ['--json', '--apply']),
             'setup:sync': (['--sync'], ['--verbose', '--json']),
+            'setup:verify': ([], ['--repo=development', '--plan', '--quick']),
+            'setup:publish': ([], ['--repo=development', '--sync']),
             'maintenance:check': (['--check'], ['--verbose', '--json']),
             'maintenance:status': (['--status'], ['--verbose', '--json']),
             'maintenance:health': (['--health'], ['--json']),
@@ -28,7 +30,7 @@ class TaskFlagsTests(unittest.TestCase):
             'maintenance:dependencies': (['--dependencies'], ['--verbose', '--json', '--tool=Example Tool', '--review=abcde1234567', '--assessment=outside', '--reason=Reviewed build']),
         }
         with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
+            home = Path(directory).resolve()
             config = home / '.config/mise'
             (config / 'scripts').mkdir(parents=True)
             shutil.copyfile(ROOT / 'scripts/run-maintenance.sh', config / 'scripts/run-maintenance.sh')
@@ -56,5 +58,15 @@ class TaskFlagsTests(unittest.TestCase):
                     for cli_flags in ([], flags):
                         result = run(name, *cli_flags)
                         self.assertEqual(result.returncode, 0, result.stderr)
+                        script = 'maintenance.py'
+                        expected = [*mode, *cli_flags]
+                        if name in ('setup:verify', 'setup:publish'):
+                            script = name.split(':')[1] + '_setup.py'
+                            checkout = home/'development' if cli_flags else (config if name == 'setup:verify' else home)
+                            expected = ['--repo', str(checkout), *cli_flags[1:]]
+                            if name == 'setup:publish' and not cli_flags:
+                                expected[1] += '/.'
+                            if name == 'setup:verify' and cli_flags:
+                                expected[2:] = ['--quick','--plan']
                         self.assertEqual(result.stdout.splitlines(), ['-C', str(home), 'exec', '--', 'python',
-                                         str(config / 'scripts/maintenance.py'), *mode, *cli_flags])
+                                         str(config / 'scripts' / script), *expected])

@@ -56,6 +56,9 @@ assert config['dotfiles']['~/Library/Fonts/*.ttf']['requires_tools']
 assert config['bootstrap']['services']['mise-tool-update']['requires_tools']
 assert config['tools']['arbitre'] == 'latest'
 assert config['tools']['worktrunk'] == 'latest'
+assert '--plan' in config['tasks']['setup:verify']['usage']
+assert '--sync' in config['tasks']['setup:publish']['usage']
+assert (root / 'scripts/publish_setup.py').is_file()
 assert 'experimental' not in config['settings']
 assert tomllib.loads((root / 'config.shellgen.toml').read_text())['completions']['codex']['shells'] == ['zsh']
 assert 'install' in hooks['pre-packages'], 'Tools must precede fresh-machine font hooks'
