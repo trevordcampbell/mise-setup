@@ -34,7 +34,7 @@ checkout .oh-my-zsh/custom/plugins/zsh-autosuggestions zsh-users/zsh-autosuggest
 checkout .oh-my-zsh/custom/plugins/zsh-syntax-highlighting zsh-users/zsh-syntax-highlighting 018091c7374aaa1ff5dd352e9c180fbe3dcdab28
 
 # Keep CI independent of the Mac casks and the full desktop manifest.
-printf '%s\n' '[tools]' 'python = "3.13"' 'node = "22"' 'fzf = "0.76.0"' 'eza = "0.23.5"' > .config/mise/config.toml
+printf '%s\n' '[tools]' 'python = "3.13"' 'node = "22"' 'fzf = "0.76.0"' 'eza = "0.23.5"' 'worktrunk = "0.85.1"' > .config/mise/config.toml
 env -i HOME="$HOME" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   GITHUB_TOKEN="${GITHUB_TOKEN:-}" "$mise" install -y
 for tool in fzf eza; do
@@ -48,3 +48,21 @@ for tool in codex docker orb eza; do
   printf '#compdef %s\n' "$tool" > "$dir/_$tool"
 done
 "$python" "$repo/scripts/shell_doctor.py"
+
+# Verify that wt changes the parent shell's directory, including paths with spaces.
+git init -q -b main project
+git -C project -c user.name=Test -c user.email=test@localhost commit -qm initial --allow-empty
+git -C project worktree add -qb feature "../linked checkout"
+"$python" - "$repo/scripts" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from shell_doctor import READY, terminal
+
+terminal(Path.home(), '-lic', r"""
+cd "$HOME/project" || exit 1
+wt switch feature >/dev/null 2>&1 && [[ . -ef "$HOME/linked checkout" ]] || exit 1
+wt switch main >/dev/null 2>&1 && [[ . -ef "$HOME/project" ]] || exit 1
+""" + READY)
+print('Worktrunk switched to the linked checkout and back.')
+PY

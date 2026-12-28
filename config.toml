@@ -41,6 +41,7 @@ bun = "latest"
 rust = { version = "latest", postinstall = '"$HOME/.cargo/bin/rustup" default "${MISE_TOOL_INSTALL_PATH##*/}"' }
 pnpm = "latest"
 gh = "latest"
+worktrunk = "latest"
 "cargo:zpl_toolchain_cli" = "latest"
 "github:skw398/scap" = { version = "latest", asset_pattern = "scap.zip" }
 uv = "latest"

@@ -55,6 +55,7 @@ assert 'fonts:sync' in hooks['post-tools']
 assert config['dotfiles']['~/Library/Fonts/*.ttf']['requires_tools']
 assert config['bootstrap']['services']['mise-tool-update']['requires_tools']
 assert config['tools']['arbitre'] == 'latest'
+assert config['tools']['worktrunk'] == 'latest'
 assert 'experimental' not in config['settings']
 assert tomllib.loads((root / 'config.shellgen.toml').read_text())['completions']['codex']['shells'] == ['zsh']
 assert 'install' in hooks['pre-packages'], 'Tools must precede fresh-machine font hooks'

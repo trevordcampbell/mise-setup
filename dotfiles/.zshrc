@@ -21,6 +21,11 @@ if (( $+commands[fzf] )); then
 fi
 eval "$("$HOME/.local/bin/mise" activate zsh)"
 
+# Worktrunk needs the parent shell to change directories. Load after compinit and Mise.
+if [[ $commands[wt] == "${MISE_DATA_DIR:-$HOME/.local/share/mise}"/installs/worktrunk/* ]]; then
+  eval "$(command wt config shell init zsh)"
+fi
+
 # Keep the same shortcuts with either eza or the system ls.
 if (( $+commands[eza] )); then
   alias ls='eza --icons=auto --classify=auto --group-directories-first --time-style=long-iso --group --git'

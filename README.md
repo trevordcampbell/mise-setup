@@ -53,6 +53,8 @@ Open a new terminal after a shell update. Run `mise run shell:doctor` to test th
 
 Zsh shares the native package and OrbStack paths through `dotfiles/paths.zsh`. Oh My Zsh loads MarkText, interactive directory completion, autosuggestions and syntax highlighting. The latter two are the only external plugins. Mise owns repository updates. Powerlevel10k keeps instant prompt diagnostics enabled and shows cloud and Kubernetes context on relevant commands.
 
+Mise installs [Worktrunk](https://worktrunk.dev/) as `worktrunk@latest` under the global release-age policy. In interactive Zsh, `wt list` shows the worktrees and `wt switch <branch>` changes the current shell’s directory. The managed Zsh file loads Worktrunk’s wrapper and completions. Keep project paths and preferences in the local `~/.config/worktrunk/config.toml` file.
+
 Bash and Zsh use the installed fzf integration. In Zsh, Ctrl-R searches history, Alt-C opens the directory picker and Tab retains interactive directory completion. Git and Docker completions come from Git and OrbStack. Use the full Git and Docker commands in place of the old plugin shortcuts.
 
 | Shortcut | With eza | Native fallback |
@@ -317,7 +319,7 @@ The planner compares the entire unpublished delta against `origin/verified`. Onl
 
 `mise run maintenance:health` reports the latest main verification, pending runner waits and last confirmed restore. Its JSON includes run links under `checks.bootstrap-ci`. Missing evidence, failed probes and restores older than 48 hours warrant attention. When a workflow is still queued the installed revision remains in place.
 
-The macOS workflow runs the full terminal doctor in a temporary home with real Zsh plugins, Mise, fzf, eza, Python and Node. Small completion fixtures stand in for the desktop tools absent from the runner. The installed doctor checks the live completion files.
+The macOS workflow runs the full terminal doctor in a temporary home with real Zsh plugins, Mise, fzf, eza, Worktrunk, Python and Node. It switches to a disposable Git worktree and back. Small completion fixtures stand in for the desktop tools absent from the runner. The installed doctor checks the live completion files.
 
 ```sh
 mise exec -- python "$HOME/.config/mise/tests/test_maintenance.py"

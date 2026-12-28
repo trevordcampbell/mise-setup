@@ -31,7 +31,9 @@ check_shell() {
   for name in l la ll lla lt lta dotfiles; do
     (( $+aliases[$name] )) || { print "missing alias $name"; return 1; }
   done
-  for name in git docker orb mise codex eza; do
+  [[ $commands[wt] == $HOME/.local/share/mise/installs/worktrunk/* && $+functions[wt] == 1 ]] ||
+    { print 'Worktrunk binary or shell integration'; return 1; }
+  for name in git docker orb mise codex eza wt; do
     [[ -n $_comps[$name] ]] || { print "missing completion for $name"; return 1; }
   done
   [[ $(bindkey '^R') == *fzf-history-widget && $(bindkey '^I') == *fzf-completion &&
@@ -147,7 +149,7 @@ def main():
         for flags, command in [('-lc', LOGIN), ('-lic', INTERACTIVE), ('-ic', INTERACTIVE)]:
             terminal(home, flags, command)
         print('✓ Quiet startup, shims and active Mise tools in clean shells')
-        print('✓ Listing aliases, completions, history, fzf and PATH')
+        print('✓ Worktrunk, listing aliases, completions, history, fzf and PATH')
         if not args.quick:
             for flags in ('-li', '-i'):
                 terminal(home, flags)
