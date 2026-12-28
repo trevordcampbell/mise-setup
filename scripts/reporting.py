@@ -207,13 +207,14 @@ class Console:
         if blocked:
             counts.append(f'{blocked} skipped')
         if audit.get('state') in ('clear', 'advisories'):
-            counts.append(plural(len(security), 'advisory', 'advisories'))
+            prefix = 'active ' if audit.get('inactive_vulnerabilities') else ''
+            counts.append(plural(len(security), prefix + 'advisory', prefix + 'advisories'))
         elif report.get('origin') == 'fast':
             counts.append('tools only · audits and apps skipped')
         elif not audit and report.get('schema_version', 0) >= 4:
             counts.append('audit did not run')
         if audit.get('inactive_vulnerabilities'):
-            counts.append(f"{len(audit['inactive_vulnerabilities'])} inactive matches")
+            counts.append(plural(len(audit['inactive_vulnerabilities']), 'inactive match', 'inactive matches'))
         if 'match_count' in dependencies:
             counts.append(plural(dependencies['match_count'], 'dependency match', 'dependency matches'))
         self.say(' · '.join(counts))

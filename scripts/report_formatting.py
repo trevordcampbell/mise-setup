@@ -75,6 +75,10 @@ def outcome(result):
         return '·', plural(result['match_count'], 'dependency match', 'dependency matches'), '33' if result['match_count'] else '32'
     if state in ('clear', 'advisories'):
         count = len(result['vulnerabilities'])
+        retained = len(result.get('inactive_vulnerabilities', []))
+        if retained:
+            active = plural(count, 'active advisory', 'active advisories')
+            return '!', active + ' · ' + plural(retained, 'inactive match', 'inactive matches'), '33'
         return ('!', plural(count, 'advisory', 'advisories'), '33') if count else ('✓', 'No known advisories for checked tools', '32')
     if state == 'self-updating':
         return '·', 'Uses its own updater while open', '2'
