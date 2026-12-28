@@ -276,8 +276,12 @@ cd "$HOME/code/mise-setup"
 # Edit and review your changes, then stage only the intended files.
 git add config.toml
 git commit -m "Update host setup"
-git push origin main
+mise run setup:publish --sync
 ```
+
+`setup:publish` takes a clean, committed development checkout on `main`. It checks the GitHub origin, refreshes the comparison branches, runs local checks and pushes the tested commit. It never stages or commits files. GitHub verification and promotion run asynchronously. Use `--repo /path/to/mise-setup` to specify the checkout from another directory. A normal Git push still triggers the same hosted checks.
+
+Without `--sync`, the existing nightly maintenance picks up the published revision. With `--sync`, a separate local process checks every 45 seconds for up to 75 minutes. It fast-forwards only the clean installed `verified` checkout when remote main, verified and the release tag all point to the submitted commit. It respects the maintenance lock and stops on supersession or local edits. Its log is in `~/.local/state/mise/maintenance/sync-<SHA>.log`. Rerun the command on the same pushed revision to resume after a reboot. A checkout sync makes scripts and linked files available immediately. Normal maintenance applies new packages, services and other resources. Run `mise run setup:sync` to apply those and run a full update now.
 
 Only a successful push or explicitly dispatched verification on the latest `main` revision promotes it. The write job runs separately after all required checks for that exact revision pass. It fast-forwards `verified` and publishes a `verified-<full SHA>` tag atomically. A failed test, pending runner, divergent branch or stale checkout leaves the published version unchanged. For an unassigned hosted macOS runner, the retry workflow checks the job annotation, revision and run attempt. It retries only that job and its dependents, at most twice. A test failure, manual cancellation, superseded revision or missing evidence blocks the retry. Sync a clean Mac with `mise run setup:sync` or wait for scheduled maintenance.
 
@@ -308,16 +312,24 @@ Run these commands on your Mac. The default target is the installed checkout. Us
 ```sh
 mise run setup:verify
 mise run setup:verify --full
-mise run setup:verify --repo . --full
+mise run setup:verify --repo . --plan
+mise run setup:verify --repo .
+mise run setup:verify --repo . --quick
 ```
 
-The default check runs Arbitre, shell syntax checks, configuration and task validation, and the test suite. Full mode adds a fresh restore, downloads of current runtime bundles and a shell test with the pinned plugins. Local checks never publish a revision.
+The default check uses the local `origin/verified` reference and considers unpublished commits, staged and unstaged changes and new unignored files. `--plan` lists the paths that require a Mac without running tests. A matching installed checkout or a portable change gets quick verification. Missing comparison data or a host change selects full verification. Use `--quick` or `--full` for an explicit local override. These options never change hosted requirements.
+
+Quick verification runs Arbitre, shell syntax, configuration and task validation, and the test suite. In full mode, after the inexpensive checks, the tests run alongside the restore preview with fresh runtime downloads and the pinned shell checks. Each suite uses a separate home on the same Mac. All must pass. Local verification alone never publishes a revision.
 
 ### What requires macOS
 
 The planner compares the entire unpublished delta against `origin/verified`. Only regular-file edits or additions on the exact allowlist in `scripts/verification.py` can use Linux alone. This includes the README, isolated terminal and reporting helpers, numeric comparisons and selected portable tests. Changes to the manifest, workflows, shell, installations, orchestration or policy require the full matrix. So do unknown paths, deletions, file mode changes and inconclusive comparisons. Manual verification of main always requests macOS except for validated Dependabot reuse.
 
-`mise run maintenance:health` reports the latest main verification, pending runner waits and last confirmed restore. Its JSON includes run links under `checks.bootstrap-ci`. Missing evidence, failed probes and restores older than 48 hours warrant attention. When a workflow is still queued the installed revision remains in place.
+### Follow-up pushes and status
+
+A push to `main` preserves the running verification and keeps only the newest pending push. A superseded run can finish its checks without publishing. If the next commit differs from that tested revision only by portable changes, the planner can reuse a successful Mac job for six hours. It checks the same repository, main push, workflow, ancestor revisions, exact checkout, runner label and both successful smoke steps. Partial, stale or missing evidence requires a new Mac. The Linux versions and Arbitre still run for the new commit. The earlier Mac run number appears in the follow-up job names and health report. Pull requests and scheduled probes cannot supply this evidence.
+
+`mise run maintenance:health` reports the latest main verification, cumulative Mac queue and execution times, retries, publication, and the last confirmed Mac restore test. It distinguishes published-setup probes from upstream-only checks. The JSON report includes run links and timing in seconds under `checks.bootstrap-ci`. Missing evidence, failed probes and restore tests older than 48 hours warrant attention. When a workflow is still queued the installed revision remains in place.
 
 The macOS workflow runs the full terminal doctor in a temporary home with real Zsh plugins, Mise, fzf, eza, Worktrunk, Python and Node. It switches to a disposable Git worktree and back. Small completion fixtures stand in for the desktop tools absent from the runner. The installed doctor checks the live completion files.
 
