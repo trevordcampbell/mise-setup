@@ -1,5 +1,14 @@
 version: 2
 updates:
+  - package-ecosystem: uv
+    directory: "/scripts/ui"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1
+    groups:
+      terminal:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

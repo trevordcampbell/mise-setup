@@ -25,6 +25,7 @@ class TaskFlagsTests(unittest.TestCase):
             'setup:publish': ([], ['--repo=development', '--sync']),
             'maintenance:check': (['--check'], ['--verbose', '--json']),
             'maintenance:status': (['--status'], ['--verbose', '--json']),
+            'maintenance:inspect': (['--inspect'], ['--json', '--source=preview']),
             'maintenance:health': (['--health'], ['--json']),
             'maintenance:history': (['--history'], ['--json', '--limit=2']),
             'maintenance:dependencies': (['--dependencies'], ['--verbose', '--json', '--tool=Example Tool', '--review=abcde1234567', '--assessment=outside', '--reason=Reviewed build']),
@@ -70,3 +71,6 @@ class TaskFlagsTests(unittest.TestCase):
                                 expected[2:] = ['--quick','--plan']
                         self.assertEqual(result.stdout.splitlines(), ['-C', str(home), 'exec', '--', 'python',
                                          str(config / 'scripts' / script), *expected])
+            result = run('maintenance:inspect', '--run', '2')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-2:], ['--inspect', '--run=2'])

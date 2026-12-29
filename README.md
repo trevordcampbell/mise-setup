@@ -120,7 +120,27 @@ The tasks are global: run `mise run maintenance:update` from any directory. The 
 
 You can shorten a report with `mise run maintenance:status | head -n 10`. If the reader exits early, the wrapper discards further output on that stream. Updates still finish and retain their original exit status. Use the full `--json` output when parsing a report.
 
-Interactive maintenance uses one progress line. The summary leads with failures and security advisories, gives one reason and next step for a pending app, and shows installed changes separately from changes observed between runs. Routine checks stay in the detailed report. Redirected output and scheduled jobs use a compact plain-text summary. Terminal color honors `NO_COLOR`. Native app downloads show received/total MiB, percentage when known, and transfer speed. Maintenance uses macOS `lsof` to identify the download directory held open by its Mise child process and supports the older named cask cache too. Progress is saved to the detailed log every five seconds and streamed with `--verbose`.
+## Compact terminal and report inspector
+
+Interactive terminals use Compact automatically. Rich shows the current phase, parallel work, elapsed time and download progress in place. The step meter starts once the effective package list is known. It counts completed steps, not estimated time. The final summary separates installed changes, available updates, deferred apps and changes observed before the run. On narrow displays it stacks versions. Build numbers stand in for long app versions when both builds are known. On terminals that support hyperlinks, follow linked releases, commits, GitHub runs, advisory IDs and failure logs.
+
+```sh
+mise run maintenance:status
+mise run maintenance:history --limit 10
+mise run maintenance:inspect
+mise run maintenance:inspect --source preview
+mise run maintenance:inspect --run 2
+```
+
+The inspector reads saved results without starting maintenance. The default is the latest saved report. Choose `update`, `preview`, `fast`, `security`, `verify` or `health` with `--source`. For the numbered history, `--run 1` selects the newest full run or preview. History retains up to 60. Verification saves its latest local timings and interactive health saves its latest snapshot separately. These snapshots do not advance scheduled freshness or replace the last update.
+
+Use **1–4** or **←/→** for Result, Audit, Time and Steps. Scroll with **↑/↓** or Page Up/Down. **p/n** move to older/newer runs. **Esc** or **q** returns to the prompt. Use `--json` to read the selected report without opening Textual. Audit distinguishes newly inventoried tools from new matches in comparable inventories. Partial coverage stays visible. Timing compares up to nine earlier successful runs with the same origin and step names. Parallel scans use full scan time when recorded, so the durations can overlap.
+
+The bootstrap post-tools hook runs `mise run setup:terminal` to sync Rich and Textual into a private uv environment under `~/.local/share/mise-maintenance/terminal` from [uv.lock](scripts/ui/uv.lock). Repeat the command to repair the UI. It uses Mise's Python, disables builds and leaves global Python packages alone. Dependabot proposes grouped weekly UI dependency updates for review. The Mac restore test exercises a second offline sync, compact reports and keyboard navigation.
+
+Textual loads only when inspecting a report. A missing UI, redirected output, scheduled jobs, CI, `TERM=dumb` and `NO_COLOR` keep the standard-library path. Existing verbose and JSON output stay separate. Set `MAINTENANCE_THEME=dark`, `light` or `ansi` to override background detection. Automatic mode uses the terminal palette when the background is unknown. Set `MAINTENANCE_MOTION=off` for a steady indicator with once-per-second updates.
+
+Native app downloads show received/total MiB, percentage when known, and transfer speed. Maintenance uses macOS `lsof` to identify the download directory held open by its Mise child process and supports the older named cask cache too. Progress is saved to the detailed log every five seconds and streamed with `--verbose`.
 
 Native app update commands and direct vendor installer downloads each have a 30-minute limit. Native app previews have a two-minute limit. Direct downloads show bytes, speed and a percentage when the size is known. Curl can retry transient errors twice in the first 90 seconds. All attempts share the same 30-minute budget. This also applies to the PyMOL installer verification download.
 

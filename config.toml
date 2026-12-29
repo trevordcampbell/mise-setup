@@ -168,6 +168,25 @@ flag "--json" help="Print the structured report on stdout"
 '''
 run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --status'
 
+[tasks."maintenance:inspect"]
+raw = true
+quiet = true
+description = "Explore saved changes, audits and timings without running maintenance"
+dir = "~"
+usage = '''
+flag "--source <source>" help="latest, update, preview, security, fast, verify or health"
+flag "--run <number>" help="History position, newest first, from 1 to 60"
+flag "--json" help="Print the selected saved report"
+'''
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --inspect'
+
+[tasks."setup:terminal"]
+raw = true
+quiet = true
+description = "Install or repair the private Rich and Textual environment from uv.lock"
+dir = "~"
+run = 'MISE_EXEC_AUTO_INSTALL=false "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/terminal_runtime.py"'
+
 # Global shell checkouts; update only by fast-forward and preserve local edits.
 [bootstrap.repos]
 "~/.config/mise" = { url = "https://github.com/trevordcampbell/mise-setup.git", ref = "verified" }
@@ -235,6 +254,7 @@ pre-packages = '"$HOME/.local/bin/mise" -C "$HOME" install python'
 post-tools = '''
 set -eu
 "$HOME/.local/bin/mise" -C "$HOME" run github:credentials
+"$HOME/.local/bin/mise" -C "$HOME" run --skip-tools setup:terminal || echo 'Continuing with plain terminal reports.' >&2
 if [ "${HOST_MAINTENANCE_POST_UPGRADE:-0}" != 1 ]; then
   "$HOME/.local/bin/mise" -C "$HOME" run fonts:sync
 fi

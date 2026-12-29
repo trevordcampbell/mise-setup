@@ -22,7 +22,7 @@ def smoke(mise):
         root = Path(temp).resolve()
         home = root / 'home'
         cfg = home / '.config/mise'
-        shutil.copytree(repo, cfg, ignore=shutil.ignore_patterns('.git', '__pycache__'))
+        shutil.copytree(repo, cfg, ignore=shutil.ignore_patterns('.git', '__pycache__', '.venv'))
         binary = home / '.local/bin/mise'
         binary.parent.mkdir(parents=True)
         binary.symlink_to(mise)
@@ -38,7 +38,7 @@ def smoke(mise):
              'commit', '-qm', 'Disposable restore fixture'], env)
         plan = run([mise, 'bootstrap', '--dry-run', '--yes'], dict(env, **api))
         plan_text = plan.stdout + plan.stderr
-        for expected in ('mise-maintenance', 'shell:completions', 'fonts:sync', '--backplane'):
+        for expected in ('mise-maintenance', 'shell:completions', 'fonts:sync', '--backplane', 'setup:terminal'):
             if expected not in plan_text:
                 raise RuntimeError(f'{expected} missing from the restore plan:\n{plan_text}')
         if (home / '.zshrc').exists() or (home / 'Library/LaunchAgents/dev.mise.mise-maintenance.plist').exists():
@@ -114,6 +114,15 @@ def smoke(mise):
         if versions() != first:
             raise RuntimeError('Repeated install changed the selected runtime or bundled manager')
         print('Current bundles and repeat install verified.', first, flush=True)
+        run([mise, 'install', 'uv@latest', '-y'], runtime_env)
+        # This fixture intentionally installs only Node, Python and uv.
+        terminal_env = dict(runtime_env, MISE_EXEC_AUTO_INSTALL='false', MISE_AUTO_INSTALL='false')
+        run([mise, 'run', '--skip-tools', 'setup:terminal'], terminal_env)
+        run([mise, 'run', '--skip-tools', 'setup:terminal'], dict(terminal_env, UV_OFFLINE='1'))
+        assert not (home / '.cargo/bin/rustup').exists()
+        python = run([mise, 'which', 'python'], runtime_env).stdout.strip()
+        run([python, cfg / 'tests/ui_smoke.py'], env)
+        print('Private terminal environment, Compact and inspector verified.', flush=True)
 
 
 if __name__ == '__main__':

@@ -52,6 +52,10 @@ assert (root / 'dotfiles/paths.zsh').is_file()
 assert (root / 'scripts/shell_doctor.py').is_file()
 assert 'github:credentials' in hooks['post-tools']
 assert 'fonts:sync' in hooks['post-tools']
+assert 'setup:terminal' in hooks['post-tools']
+assert '--inspect' in config['tasks']['maintenance:inspect']['run']
+assert 'terminal_runtime.py' in config['tasks']['setup:terminal']['run']
+assert {'rich', 'textual'} <= {pkg['name'] for pkg in tomllib.loads((root / 'scripts/ui/uv.lock').read_text())['package']}
 assert config['dotfiles']['~/Library/Fonts/*.ttf']['requires_tools']
 assert config['bootstrap']['services']['mise-tool-update']['requires_tools']
 assert config['tools']['arbitre'] == 'latest'

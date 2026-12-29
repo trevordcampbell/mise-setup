@@ -354,6 +354,10 @@ def describe(report):
         print(f'  Rust {name.split("-")[0]}  {human(used)}  {report.get("rust_policy", {}).get(name, "")}')
     if 'archives' not in report:
         return
+    describe_cleanup(report)
+
+
+def describe_cleanup(report):
     print('\n' + ('Preview · no changes' if report['dry_run'] else 'Cleanup results'))
     print(f'  {len(report["archives"])} eligible installers · {human(sum(report["archives"].values()))}')
     print(f'  {report["missing_configs"]} missing configuration links before cleanup')

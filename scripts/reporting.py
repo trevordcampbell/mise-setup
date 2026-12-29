@@ -9,19 +9,20 @@ import sys
 import textwrap
 import threading
 import time
+from typing import NamedTuple
 
 if __package__:
-    from . import audit_reviews, dependency_audit, host_cleanup
+    from . import audit_reviews, dependency_audit, host_cleanup, terminal_runtime
     from .maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from .report_formatting import changed_rows, failure_detail, format_change, label, outcome, plain, plural
 else:
-    import audit_reviews, dependency_audit, host_cleanup
+    import audit_reviews, dependency_audit, host_cleanup, terminal_runtime
     from maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from report_formatting import changed_rows, failure_detail, format_change, label, outcome, plain, plural
 
 
 class Console:
-    def __init__(self, *, verbose=False, json_output=False):
+    def __init__(self, *, verbose=False, json_output=False, state_dir=None, scheduled=False):
         self.verbose, self.json_output = verbose, json_output
         self.stdout, self.stderr = sys.stdout, sys.stderr
         self.terminal = self.stdout.isatty() and os.environ.get('TERM') != 'dumb'
@@ -31,6 +32,23 @@ class Console:
         self._width = 0
         self.completed_steps = 0
         self.detail = ''
+        self.state_dir = state_dir
+        self.ui = self.display = self.activity = None
+        self.operation = None
+        if not (scheduled or verbose or json_output) and terminal_runtime.interactive(self.stdout):
+            self.ui = terminal_runtime.load()
+            if self.ui:
+                self.display = self.ui.terminal(self.stdout)
+
+    def render(self, view, *args):
+        if not self.ui:
+            return False
+        try:
+            getattr(self.ui, view)(self.display, *args)
+            return True
+        except Exception as exc:
+            print('Using plain output · ' + plain(exc), file=self.stderr)
+            return False
 
     def paint(self, text, code):
         return f'\033[{code}m{text}\033[0m' if self.color else text
@@ -49,8 +67,14 @@ class Console:
         self.say(self.paint(wrapped, color) if color else wrapped)
 
     def starting(self, name, check_only):
-        self.stop_progress()
         self.detail = ''
+        if self.ui:
+            if self.activity is None:
+                title = self.operation or ('Checking' if check_only else 'Updating')
+                self.activity = self.ui.Activity(self.display, title, lambda: self.detail)
+            self.activity.begin(label(name), name)
+            return
+        self.stop_progress()
         if self.json_output:
             return
         if self.verbose:
@@ -75,6 +99,9 @@ class Console:
             self._thread.start()
 
     def stop_progress(self):
+        if self.activity:
+            self.activity.close()
+        self.activity = None
         self._stop.set()
         if self._thread:
             self._thread.join()
@@ -85,6 +112,9 @@ class Console:
             self._width = 0
 
     def finished(self, name, result):
+        if self.activity:
+            self.activity.end(label(name), result)
+            return
         self.stop_progress()
         self.completed_steps += 1
         if self.verbose:
@@ -106,6 +136,9 @@ class Console:
         if report['state'] == 'skipped-busy':
             self.say(f"Scheduled maintenance skipped after waiting {report['waited_seconds']:.0f}s for another run to finish.")
             return
+        rows = collect(report, self.verbose)
+        if self.render('summary', report, rows, self.state_dir, show_steps):
+            return
         if show_steps:
             stamp = report.get('started_at')
             self.say('Last run: ' + (datetime.fromisoformat(stamp).astimezone().strftime('%Y-%m-%d %H:%M %Z') if stamp else 'unknown'))
@@ -113,61 +146,9 @@ class Console:
                 for name, result in report.get('results', {}).items():
                     self.finished(name, result)
         results = report.get('results', {})
-        failures, security, waiting, limits, notes, available = [], [], [], [], [], []
-        replaced_apps = []
-        plans = report.get('planned_changes', [])
+        failures, waiting, limits, notes, available = rows
+        security = []
         preview = report.get('check_only', False)
-        for name, result in results.items():
-            title, state = label(name), result['state']
-            vendor = result.get('vendor_check', {})
-            stage_plans = [p for p in plans if p.get('stage') == name] or result.get('plans', [])
-            messages = [msg.strip() for msg in result.get('notes', [])]
-            # Older reports counted a running self-updater as a confirmed deferral.
-            self_updating = state == 'self-updating' or (state in ('checked', 'deferred-running-app') and not stage_plans
-                            and not vendor and 'installed app is running and updates itself' in messages)
-            if state in ('failed', 'interrupted'):
-                failures.append(f"{title}: {failure_detail(result)}")
-            elif state == 'blocked':
-                waiting.append(f"{title} — {result['detail']}")
-            elif self_updating:
-                if self.verbose:
-                    notes.append(f'{title} uses its own updater while open.')
-            elif state == 'deferred-running-app':
-                target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
-                waiting.append(f'{target} — close the app before the next run.')
-            elif state == 'deferred-authorization':
-                target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
-                waiting.append(f'{target} — run mise run maintenance:zoom in Terminal to authorize.')
-            else:
-                available.extend(format_change(p, planned=True) for p in stage_plans)
-            ambiguous = 'installed app is current, newer, or incomparable' in messages and not stage_plans and not vendor
-            if ambiguous or state == 'availability-unknown' or result.get('plan_unverified') or vendor.get('state') == 'unverified':
-                reason = vendor.get('error') or 'Mise could not confirm whether an update is available.'
-                limits.append(f'{title}: {reason}')
-            if result.get('observation_errors'):
-                limits.append(f"{title}: change verification incomplete ({', '.join(result['observation_errors'])}).")
-            limits.extend(result.get('plan_issues', []))
-            for note in messages:
-                if note in ('installed app is running and updates itself', 'installed app is current, newer, or incomparable',
-                            NATIVE_AVAILABILITY_NOTE) or (
-                            note.startswith('Official vendor check unavailable:') and vendor.get('error')):
-                    continue
-                if not self.verbose and replacement_app(note):
-                    replaced_apps.append(title)
-                    continue
-                if not self.verbose and result.get('native_upgrade') and retry_notice(note):
-                    continue
-                hold = re.fullmatch(r'newer (.+?) release (\S+) \(released .+?, eligible (.+?)\) ignored by minimum_release_age .*', note)
-                if hold:
-                    waiting.append(f'{label(hold[1])} {hold[2]} becomes eligible {hold[3]}.')
-                else:
-                    notes.append(f'{title}: {note}')
-        available.extend(format_change(p, planned=True) for p in plans if p.get('stage') not in results)
-        if report.get('inventory_errors_before') or report.get('inventory_errors_after'):
-            for stage in sorted(set(report.get('inventory_errors_before', {})) | set(report.get('inventory_errors_after', {}))):
-                if not results.get(stage, {}).get('observation_errors'):
-                    limits.append(f'{label(stage)}: incomplete inventory for comparisons between runs.')
-
         audit = results.get('audit', {})
         for finding in audit.get('vulnerabilities', []):
             fixes = ', '.join(finding.get('fixed', []))
@@ -266,10 +247,6 @@ class Console:
         self.section('Changed before this run', changed_rows(report.get('since_previous_run', [])), '1')
         self.section('Check coverage', limits, '33')
         self.section('Dependency audit coverage', [f"{reason}: {', '.join(names)}." for reason, names in coverage.items()], '33')
-        if replaced_apps:
-            apps = list(dict.fromkeys(replaced_apps))
-            names = ' and '.join(filter(None, [', '.join(apps[:-1]), apps[-1]]))
-            notes.append(f"macOS may ask you to grant permissions again for {names}.")
         self.section('Other notes', notes, '2')
         if failures or self.verbose:
             self.say(self.paint(f"Log  {report.get('log', str(Path.home() / 'Library/Logs/mise-maintenance.log'))}", '2'))
@@ -289,6 +266,78 @@ class Console:
                 detail, indent = row, '  '
             self.say(textwrap.fill(plain(detail), width=width, initial_indent=indent,
                                    subsequent_indent='    ', break_on_hyphens=False))
+
+
+class Rows(NamedTuple):
+    failures: list
+    waiting: list
+    limits: list
+    notes: list
+    available: list
+
+
+def collect(report, verbose=False):
+    """Use identical ownership, deferral and verification rules in every view."""
+    results = report.get('results', {})
+    failures, waiting, limits, notes, available = [], [], [], [], []
+    replaced_apps = []
+    plans = report.get('planned_changes', [])
+    for name, result in results.items():
+        title, state = label(name), result['state']
+        vendor = result.get('vendor_check', {})
+        stage_plans = [p for p in plans if p.get('stage') == name] or result.get('plans', [])
+        messages = [msg.strip() for msg in result.get('notes', [])]
+        # Older reports counted a running self-updater as a confirmed deferral.
+        self_updating = state == 'self-updating' or (state in ('checked', 'deferred-running-app') and not stage_plans
+                        and not vendor and 'installed app is running and updates itself' in messages)
+        if state in ('failed', 'interrupted'):
+            failures.append(f"{title}: {failure_detail(result)}")
+        elif state == 'blocked':
+            waiting.append(f"{title} — {result['detail']}")
+        elif self_updating:
+            if verbose:
+                notes.append(f'{title} uses its own updater while open.')
+        elif state == 'deferred-running-app':
+            target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
+            waiting.append(f'{target} — close the app before the next run.')
+        elif state == 'deferred-authorization':
+            target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
+            waiting.append(f'{target} — run mise run maintenance:zoom in Terminal to authorize.')
+        else:
+            available.extend(format_change(p, planned=True) for p in stage_plans)
+        ambiguous = 'installed app is current, newer, or incomparable' in messages and not stage_plans and not vendor
+        if ambiguous or state == 'availability-unknown' or result.get('plan_unverified') or vendor.get('state') == 'unverified':
+            reason = vendor.get('error') or 'Mise could not confirm whether an update is available.'
+            limits.append(f'{title}: {reason}')
+        if result.get('observation_errors'):
+            limits.append(f"{title}: change verification incomplete ({', '.join(result['observation_errors'])}).")
+        limits.extend(result.get('plan_issues', []))
+        for note in messages:
+            if note in ('installed app is running and updates itself', 'installed app is current, newer, or incomparable',
+                        NATIVE_AVAILABILITY_NOTE) or (
+                        note.startswith('Official vendor check unavailable:') and vendor.get('error')):
+                continue
+            if not verbose and replacement_app(note):
+                replaced_apps.append(title)
+                continue
+            if not verbose and result.get('native_upgrade') and retry_notice(note):
+                continue
+            hold = re.fullmatch(r'newer (.+?) release (\S+) \(released .+?, eligible (.+?)\) ignored by minimum_release_age .*', note)
+            if hold:
+                waiting.append(f'{label(hold[1])} {hold[2]} becomes eligible {hold[3]}.')
+            else:
+                notes.append(f'{title}: {note}')
+    available.extend(format_change(p, planned=True) for p in plans if p.get('stage') not in results)
+    if report.get('inventory_errors_before') or report.get('inventory_errors_after'):
+        for stage in sorted(set(report.get('inventory_errors_before', {})) | set(report.get('inventory_errors_after', {}))):
+            if not results.get(stage, {}).get('observation_errors'):
+                limits.append(f'{label(stage)}: incomplete inventory for comparisons between runs.')
+
+    if replaced_apps:
+        apps = list(dict.fromkeys(replaced_apps))
+        names = ' and '.join(filter(None, [', '.join(apps[:-1]), apps[-1]]))
+        notes.append(f"macOS may ask you to grant permissions again for {names}.")
+    return Rows(failures, waiting, limits, notes, available)
 
 
 def dependency_coverage(owners):

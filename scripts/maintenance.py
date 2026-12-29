@@ -30,7 +30,7 @@ from urllib.request import Request, urlopen
 if __package__:
     from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
-    from . import cli_output, maintenance_health
+    from . import cli_output, maintenance_health, report_history
     from .maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from .report_formatting import format_change, label, outcome, plain, plural
     from .reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -39,7 +39,7 @@ if __package__:
 else:
     import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
-    import cli_output, maintenance_health
+    import cli_output, maintenance_health, report_history
     from maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from report_formatting import format_change, label, outcome, plain, plural
     from reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -1666,7 +1666,12 @@ def complete_assessment(item):
 
 
 def show_health(console):
-    report = health()
+    console.operation = 'Checking health'
+    console.starting('host services and GitHub', True)
+    try:
+        report = health()
+    finally:
+        console.stop_progress()
     # Keep legacy full-run data separate for consumers of the original JSON.
     last_update = load_report(STATE / 'last-run.json') or {}
     if last_update.get('results', {}).get('audit'):
@@ -1683,9 +1688,14 @@ def show_health(console):
             'Latest assessment incomplete. Run mise run maintenance:security to retry.' if incomplete
             else 'No completed security assessment. Run mise run maintenance:security.'))
         report['state'] = 'attention-needed'
+    if console.ui:
+        try:
+            atomic_write(STATE / 'last-health.json', json.dumps(dict(report, origin='health', finished_at=now())))
+        except OSError as exc:
+            console.line('Could not save health snapshot · ' + str(exc))
     if console.json_output:
         console.say(json.dumps(report, indent=2), force=True)
-    else:
+    elif not console.render('health', report):
         console.say('Automatic update health: ' + report['state'])
         for name, result in report['checks'].items():
             if name == 'bootstrap-ci' and result.get('lines'):
@@ -1793,6 +1803,9 @@ def show_dependencies(console, tool=None):
                           last_completed_run_at=saved.get('finished_at') if complete_dependency_scan(saved) else None)
         console.say(json.dumps(output, indent=2), force=True)
         return int(bool(attempt))
+    if (not attempt and owners and report['state'] in ('advisories','clear','limited')
+            and console.render('dependencies', report, selected)):
+        return 0
     title = 'Dependency audit'
     stamp = report.get('checked_at') or saved.get('finished_at')
     date = datetime.fromisoformat(stamp).astimezone().strftime('%b %d, %Y at %I:%M %p %Z').replace(' 0', ' ') if stamp else ''
@@ -1881,13 +1894,44 @@ def show_dependencies(console, tool=None):
     return int(bool(attempt))
 
 
+def inspect_report(console, source, number):
+    run = report_history.select(STATE, source, number)
+    if not run:
+        console.say('No readable report for this selection. Run mise run maintenance:history.'
+                    if not console.json_output else 'null', force=True)
+        return 1
+    if console.json_output:
+        console.say(json.dumps(run, indent=2), force=True)
+        return 0
+    if console.ui and sys.stdin.isatty() and sys.stderr.isatty():
+        try:
+            if __package__:
+                from .inspector import Inspector
+            else:
+                from inspector import Inspector
+            Inspector(run, STATE, number).run(inline=True)
+            return 0
+        except Exception as exc:
+            print('Inspector unavailable · ' + plain(exc) + ' · try mise run setup:terminal', file=sys.stderr)
+    if run.get('origin') == 'health':
+        for name, result in run['checks'].items():
+            console.line(label(name) + ' · ' + result['detail'])
+    elif run.get('origin') == 'verify':
+        console.line('Local verification · ' + run['state'])
+        for name, result in run['results'].items():
+            console.line(f"{name} · {result['state']} · {result['elapsed_seconds']:.1f}s")
+    else:
+        console.summary(run, show_steps=True)
+    return 0
+
+
 def show_history(console, limit):
     reports = [load_report(path) for path in sorted((STATE / 'history').glob('*.json'), reverse=True)[:limit]]
     if console.json_output:
         console.say(json.dumps(reports, indent=2), force=True)
     elif not reports:
         console.say('No maintenance history recorded yet.')
-    else:
+    elif not console.render('recent', reports, STATE):
         for report in reports:
             local = datetime.fromisoformat(report['started_at']).astimezone().strftime('%Y-%m-%d %H:%M')
             audit = report.get('results', {}).get('audit', {})
@@ -1922,6 +1966,9 @@ def run_audits(stage, log, console, overlap=None):
         return result
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix='inventory') as pool:
+        if console.ui:
+            console.starting('audit', True)
+            console.starting('dependency-audit', True)
         pending = pool.submit(collect)
         tools = pool.submit(direct)
         if overlap:
@@ -1952,6 +1999,7 @@ def blocked_tools():
 
 def focused_run(args, console, command, log):
     mode = 'fast' if args.fast else 'security'
+    console.operation = 'Updating tools' if args.fast else 'Security scan'
     report = dict(
         origin=mode,
         schema_version=5,
@@ -1981,7 +2029,8 @@ def focused_run(args, console, command, log):
         except Exception as error:
             result = dict(state='failed', error=str(error))
         finally:
-            console.stop_progress()
+            if not console.ui or sys.exc_info()[0]:
+                console.stop_progress()
         if result['state'] == 'failed':
             report['errors'].append(name)
         result['elapsed_seconds'] = round(time.monotonic() - clock, 3)
@@ -2027,13 +2076,21 @@ def refresh_completions(command, log):
 
 def main(argv=None):
     with maintenance_support.desktop_cache() as scratch:
-        return dispatch(argv, scratch)
+        try:
+            return dispatch(argv, scratch)
+        finally:
+            if 'console' in scratch:
+                scratch['console'].stop_progress()
 
 
 def dispatch(argv, scratch):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Preview updates without applying them')
     parser.add_argument('--status', action='store_true', help='Print the most recent scheduled/manual run')
+    parser.add_argument('--inspect', action='store_true', help='Inspect saved reports without applying changes')
+    select = parser.add_mutually_exclusive_group()
+    select.add_argument('--source', choices=['latest', *report_history.SOURCES])
+    select.add_argument('--run', type=int, choices=range(1,61), metavar='1..60')
     parser.add_argument('--verbose', action='store_true', help='Stream command output as well as saving the log')
     parser.add_argument('--json', action='store_true', dest='json_output', help='Print only the structured report on stdout')
     parser.add_argument('--sync', action='store_true', help='Force full bootstrap reconciliation')
@@ -2055,6 +2112,11 @@ def dispatch(argv, scratch):
         focused.add_argument('--'+mode,action='store_true')
     parser.add_argument('--apply',action='store_true')
     args = parser.parse_args(argv)
+    if (args.source or args.run) and not args.inspect:
+        parser.error('--source and --run require --inspect')
+    if args.inspect and any(getattr(args, key) for key in vars(args)
+                            if key not in ('inspect','source','run','limit','json_output','verbose')):
+        parser.error('--inspect is read-only and cannot be combined with another command')
     if args.apply and not (args.security or args.cleanup):
         parser.error('--apply is only valid for security or cleanup')
     if (args.fast or args.security or args.cleanup or args.storage) and any(
@@ -2071,7 +2133,10 @@ def dispatch(argv, scratch):
         return 0
     if args.tool is not None and not args.dependencies:
         parser.error('--tool requires the dependency report')
-    console = Console(verbose=args.verbose, json_output=args.json_output)
+    console = Console(verbose=args.verbose, json_output=args.json_output, state_dir=STATE, scheduled=args.scheduled)
+    scratch['console'] = console
+    if args.inspect:
+        return inspect_report(console, args.source or 'latest', args.run)
     command = partial(run, console=console)
     if args.dependencies:
         return show_dependencies(console, args.tool)
@@ -2123,7 +2188,7 @@ def dispatch(argv, scratch):
                 return 1
             if args.json_output:
                 console.say(json.dumps(result,indent=2),force=True)
-            else:
+            elif not console.render('storage', result):
                 host_cleanup.describe(result)
             return 0
         if args.pymol or args.backplane:
@@ -2236,7 +2301,8 @@ def dispatch(argv, scratch):
                     report['results'][name] = result
                     console.finished(name, result)
                 finally:
-                    console.stop_progress()
+                    if not console.ui or sys.exc_info()[0]:
+                        console.stop_progress()
             repo_args = ['status', '--json'] if args.check else ['update', '--skip-dirty', '-y']
             step('shell-repositories', lambda: command([MISE, 'bootstrap', 'repos', *repo_args], log, timeout=600))
             managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
@@ -2334,6 +2400,11 @@ def dispatch(argv, scratch):
                         raise RuntimeError('Direct app downloads require a release resolver; prefer brew-cask when available')
                     step(key, unsupported_app)
             managers = sorted({key.split(':', 1)[0] for key in packages} - {'brew-cask', 'macos-app'})
+            if console.activity:
+                # The effective cask set is known only after the managed setup is reconciled.
+                casks = sum(k.startswith('brew-cask:') for k in packages)
+                extra = int(args.check) + int(args.check and managed and 'package-previews' not in report['results'])
+                console.activity.total = len(report['results']) + len(managers) + casks + extra + 2
             for manager in managers:
                 def native_update(m=manager):
                     command([MISE, 'bootstrap', 'packages', 'apply', '--manager', m, '-y'] + (['--dry-run'] if args.check else []), log)

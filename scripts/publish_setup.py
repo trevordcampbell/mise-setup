@@ -10,8 +10,10 @@ import time
 
 if __package__:
     from .verify_setup import verify
+    from . import terminal_runtime
 else:
     from verify_setup import verify
+    import terminal_runtime
 
 REPO = 'trevordcampbell/mise-setup'
 ORIGINS = {f'https://github.com/{REPO}', f'https://github.com/{REPO}.git',
@@ -127,7 +129,12 @@ if __name__ == '__main__':
             if not args.repo:
                 parser.error('Provide a trusted checkout with --repo')
             sha = submit(args.repo.resolve())
-            print(f'GitHub verification · https://github.com/{REPO}/commit/{sha}/checks')
+            url = f'https://github.com/{REPO}/commit/{sha}/checks'
+            ui = terminal_runtime.load() if terminal_runtime.interactive(sys.stdout) else None
+            if ui:
+                ui.terminal().print(ui.row('↗', ui.link('GitHub verification · ' + sha[:10], url)))
+            else:
+                print(f'GitHub verification · {url}')
             if args.sync:
                 start_sync(sha)
             print('Check progress with mise run maintenance:health')
