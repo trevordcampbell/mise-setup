@@ -11,14 +11,16 @@ import subprocess
 import tempfile
 from urllib.parse import urljoin, urlsplit
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, Request
 import xml.etree.ElementTree as ET
 
 
 if __package__:
+    from .checked_http import build_opener, urlopen
     from . import app_download, staged_archive
     from .github_public import github_json
 else:
+    from checked_http import build_opener, urlopen
     import app_download
     import staged_archive
     from github_public import github_json

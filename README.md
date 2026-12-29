@@ -142,6 +142,8 @@ Textual loads only when inspecting a report. A missing UI, redirected output, sc
 
 Native app downloads show received/total MiB, percentage when known, and transfer speed. Maintenance uses macOS `lsof` to identify the download directory held open by its Mise child process and supports the older named cask cache too. Progress is saved to the detailed log every five seconds and streamed with `--verbose`.
 
+The Python maintenance clients check HTTP response headers on each request, including redirects and errors. They close the response and stop if the length is invalid, repeated, comma-separated or combined with transfer encoding. This local safeguard leaves the installed interpreter unchanged. Interpreter advisories remain in the audit until upstream fixes are detected.
+
 Native app update commands and direct vendor installer downloads each have a 30-minute limit. Native app previews have a two-minute limit. Direct downloads show bytes, speed and a percentage when the size is known. Curl can retry transient errors twice in the first 90 seconds. All attempts share the same 30-minute budget. This also applies to the PyMOL installer verification download.
 
 After 120 seconds without progress, maintenance stops the observed download and continues with the other stages. Direct downloads start this timer even while waiting for the first byte. On timeout or Ctrl-C, maintenance stops the command and its children. Mise handles its own cache. Temporary vendor files are discarded, so the next run starts a fresh download and repeats verification. The log includes the command and transfer progress.

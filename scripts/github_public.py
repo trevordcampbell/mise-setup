@@ -4,7 +4,12 @@ import os
 import shutil
 import subprocess
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+if __package__:
+    from .checked_http import urlopen
+else:
+    from checked_http import urlopen
 
 
 def github_json(url, timeout=30):

@@ -25,9 +25,10 @@ import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if __package__:
+    from .checked_http import urlopen
     from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
     from . import cli_output, maintenance_health, report_history
@@ -37,6 +38,7 @@ if __package__:
         dependency_coverage, dependency_detail, dependency_table, dependency_trend, owner_fix_text, review_overview)
     from .version_comparison import compare_numeric_versions, numeric_version
 else:
+    from checked_http import urlopen
     import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
     import cli_output, maintenance_health, report_history

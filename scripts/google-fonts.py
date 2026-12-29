@@ -12,11 +12,13 @@ import re
 import subprocess
 import tempfile
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if __package__:
+    from .checked_http import urlopen
     from .github_public import github_json
 else:
+    from checked_http import urlopen
     from github_public import github_json
 
 ROOT = Path.home() / '.local/share/mise/font-sources'

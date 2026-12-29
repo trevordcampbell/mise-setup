@@ -12,11 +12,13 @@ import tarfile
 import tempfile
 import tomllib
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if __package__:
+    from .checked_http import urlopen
     from . import advisory_fixes, audit_reviews, inventory_cache
 else:
+    from checked_http import urlopen
     import advisory_fixes, audit_reviews, inventory_cache
 
 PUBLIC_REGISTRIES = {'registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'}
