@@ -39,6 +39,8 @@ class Console:
             self.ui = terminal_runtime.load()
             if self.ui:
                 self.display = self.ui.terminal(self.stdout)
+            else:
+                print('Using plain output · terminal UI unavailable · run mise run setup:terminal', file=self.stderr)
 
     def render(self, view, *args):
         if not self.ui:
@@ -555,6 +557,8 @@ def review_overview(report):
 def owner_fix_text(owner, finding):
     update = owner.get('update', {})
     state = update.get('state')
+    if state == 'locked':
+        return 'Update the terminal lockfile in the bootstrap repo, verify it and run maintenance:update.'
     if state == 'current':
         return 'Waiting for an eligible release of ' + label(owner['tool']) + '.'
     if state != 'eligible':

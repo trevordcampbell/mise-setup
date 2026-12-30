@@ -71,6 +71,12 @@ Official references: [install mise](https://mise.jdx.dev/installing-mise.html), 
 
 ## Automatic updates
 
+Mise enforces the documented minimum through `min_version`. Verification checks it against the oldest tested CI job and these instructions. To upgrade an older installation, use `mise self-update` first.
+
+Report tasks work even when a global tool is missing. The global setting `task.run_auto_install = false` stops pre-task installs for all tasks on this Mac. A project that needs this behavior can opt in with `MISE_TASK_RUN_AUTO_INSTALL=1 mise run TASK`. Maintenance also disables automatic installs inside preview and reporting commands. They can refresh metadata, logs and reports. Normal updates, explicit installs and bootstrap still provision tools. The wrapper needs a working Mise Python to start.
+
+Only redundant scheduled triggers can reuse a successful full run from the last five minutes. The daily sweep at 03:00, weekly cleanup when due, manual commands and failed runs still get a fresh pass. Reuse requires the same verified revision and setup signature, matching inventory, complete audits, healthy launchers, no new eligible tool or Mise upgrade, and all deferred apps still open. Unknown results trigger a full pass. A reuse is recorded separately in `last-coalesced.json` and never advances the scheduled success timestamp.
+
 The built-in tool watcher checks Mise first with `tool_update.self_update_first`. Nightly maintenance checks the eligible version and global outdated list. If the watcher has already updated the machine, the nightly job skips duplicate upgrades. A failed or inconclusive lookup falls back to normal upgrades. Manual updates explicitly request both upgrades. A failed Mise self-update blocks tool upgrades and tool-installing bootstrap steps in that run. The full run still checks advisories.
 
 Maintenance overlaps up to five vendor metadata requests with the security checks. Version and dependency scans run concurrently with independent logs. The dependency stage records the actual scanner duration in `scan_seconds`. Its visible elapsed time includes only the remaining wait. Font family metadata is queried in parallel before sequential verification and deployment. A result older than five minutes is refreshed. Installs, app usage checks and disk image mounts remain sequential. Zoom, OrbStack and Spotify keep their dedicated checks. Completion generation depends on the installed Mise and Codex binaries, configuration and actual output files. Font staging checks the eligible upstream revisions and verifies the local fonts and licenses before reusing an index.
@@ -99,6 +105,8 @@ mise run fonts:update
 ```
 
 ### Find installed software
+
+The private `app-observations.json` keeps one result per app. Checking a different target leaves earlier failures visible until a fresh check succeeds or the evidence expires. Inventory checks local process state again for pending updates. Once an app closes, the list can show **Ready to update** without another network call. The detailed view includes the local check time. The installer always checks again before applying an update.
 
 Use `mise run maintenance:list` for the Mac inventory. The native `mise list`, `mise ls` and shell integration keep their standard behavior. The right column gives the name to use with the maintenance commands.
 
@@ -229,7 +237,9 @@ CodexBar uses its publisher’s `steipete/tap/codexbar` cask, which declares sel
 
 OrbStack uses the installed app bundle’s `orbctl update --check`. Its exit status reports current (0) or update available (3) for the app’s configured update channel. The report saves the live bundle version and build with the check result. A check failure leaves the app in place and appears under **Check coverage**. When the app is idle, maintenance first tries Mise. If the vendor still offers an update, maintenance checks the ownership receipt and confirms the engine is stopped before running the bundled `orbctl update`. It checks availability and the installed build again afterward. Running engines and open apps wait for a later run.
 
-Changes to this checkout’s updater scripts take effect on the next task or scheduled run; no new shell, app restart, or LaunchAgent reload is needed. Use `mise run maintenance:update` normally. On another already bootstrapped Mac, `mise run setup:sync` pulls and applies the saved setup. An app restart is only relevant when an app itself needs to finish installing an update.
+When a full update fast-forwards the setup checkout, maintenance restarts once on the new verified revision before applying the remaining stages. It preserves the update lock, original inventory, repository changes and elapsed time. JSON records `setup_revision` and, on a restart, `restarted_from`. An ambiguous checkout stops the handoff. No shell restart or LaunchAgent reload is needed for script changes. On another bootstrapped Mac, use `mise run setup:sync`.
+
+During a full preview, the independent bootstrap drift and package cleanup checks run alongside the audits. Mutations stay sequential. A parallel step’s elapsed time reflects the remaining wait when its result is collected.
 
 Preview mode applies no updates. It reads Mise’s own eligible version from `mise version --json`, eligible global tool versions from `mise outdated --global --json`, release-age holds from `mise upgrade --global --dry-run`, the font helper’s structured plan, and native package-manager dry runs. For managed repositories it reads `mise bootstrap repos status --json` and checks the upstream revision. A branch update appears with its old and new commits once Git confirms a fast-forward. For shallow checkouts the preview can inspect up to 64 commits of upstream history in a disposable repository. Conflicts and unverified revisions appear under **Check coverage**. Releases held by the minimum age appear under **Waiting** with the eligibility time reported by Mise. If that lookup fails, the preview keeps the eligible version list and explains the gap under **Check coverage**. Available versions are separate from installed changes. Native plan formats that cannot be interpreted are flagged, with their full output kept in the log. MarkText retains its verified release resolver. Full command logs and JSON state reports are always saved locally.
 
@@ -270,6 +280,10 @@ mise run maintenance:history --json
 The `shell:completions` task renders Codex’s static Zsh completion through the isolated `shellgen` profile. Only the generator enables experimental features. It checks the completion header and Zsh syntax before replacement and falls back to the CLI renderer if needed. Tab completion works without a profile or experimental setting.
 
 ## Inspect the host setup
+
+Full checks, full updates and security scans include the private Rich and Textual environment as `terminal`. The existing OSV batch receives an inventory built from installed distribution metadata. Incomplete scanner coverage is reported. Run `mise run maintenance:dependencies --tool terminal --verbose` for details. Dependency updates go through `scripts/ui/uv.lock` and the usual repository checks.
+
+Health and full previews compare installed versions with the lock and check recorded Python source hashes. A full update repairs a missing or inconsistent environment using the verified, unchanged project and lockfile. If the UI is unavailable, interactive commands explain the fallback and continue in plain text. Run `mise run setup:terminal` for an explicit repair. JSON remains machine-readable.
 
 Manual updates, nightly updates, and previews run `mise audit --inactive --json` from the home directory after the global tool step. The audit includes active and retained tool versions. Inactive matches appear separately in `results.audit.inactive_vulnerabilities`. Security upgrades target active global versions only. Each finding shows the tool, installed version, advisory ID, description, and any fixed versions listed by OSV. A listed fix may still be outside the eligible release range. Tools without an advisory source appear under **Check coverage**. Coverage is limited to Mise tools and excludes desktop casks and native formulae.
 

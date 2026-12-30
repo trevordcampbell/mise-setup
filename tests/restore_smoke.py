@@ -121,6 +121,24 @@ def smoke(mise):
         run([mise, 'run', '--skip-tools', 'setup:terminal'], dict(terminal_env, UV_OFFLINE='1'))
         assert not (home / '.cargo/bin/rustup').exists()
         python = run([mise, 'which', 'python'], runtime_env).stdout.strip()
+        # Exercise repair on a damaged disposable install. Never edit a wheel
+        # cache hardlink or the real user's UI. A preview must leave it missing.
+        run(['git', '-C', cfg, 'update-ref', 'refs/remotes/origin/verified', 'HEAD'], env)
+        repair = """
+import sys
+from pathlib import Path
+root = Path.home()/'.config/mise'
+sys.path.insert(0,str(root/'scripts'))
+import terminal_runtime as runtime
+assert runtime.status()['state'] == 'healthy'
+missing = runtime.SITE/'rich/live.py'
+assert missing.resolve().is_relative_to(Path.home().resolve())
+missing.unlink()
+assert runtime.maintain(True,root)['state'] == 'warning' and not missing.exists()
+assert runtime.maintain(False,root)['repaired'] and missing.is_file()
+assert runtime.status()['state'] == 'healthy'
+"""
+        run([mise, 'exec', '--', python, '-B', '-c', repair], terminal_env)
         run([python, cfg / 'tests/ui_smoke.py'], env)
         print('Private terminal environment, Compact and inspector verified.', flush=True)
 

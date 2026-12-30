@@ -4,6 +4,7 @@ import re
 
 def label(name):
     labels = {
+        'terminal': 'Terminal interface',
         'package-previews': 'Package cleanup preview', 'cleanup': 'Weekly cleanup',
         'mise': 'Mise', 'tools': 'Global tools', 'rustup': 'Rustup',
         'shell-repositories': 'Configuration and shell repositories',
@@ -28,6 +29,8 @@ def label(name):
 
 def format_change(change, *, planned=False):
     name, kind = change['name'], change['kind']
+    if kind == 'repair':
+        return f'{name}: restored from uv.lock'
     if kind == 'launcher':
         return f'{name}: restored launcher'
     if name == '.oh-my-zsh':

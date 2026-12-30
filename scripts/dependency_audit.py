@@ -16,10 +16,10 @@ from urllib.request import Request
 
 if __package__:
     from .checked_http import urlopen
-    from . import advisory_fixes, audit_reviews, inventory_cache
+    from . import advisory_fixes, audit_reviews, inventory_cache, terminal_runtime
 else:
     from checked_http import urlopen
-    import advisory_fixes, audit_reviews, inventory_cache
+    import advisory_fixes, audit_reviews, inventory_cache, terminal_runtime
 
 PUBLIC_REGISTRIES = {'registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'}
 REGISTRY_SOURCE = re.compile(
@@ -227,6 +227,25 @@ def scanner_rows(scanner, scratch, paths, env, log, errors):
     return rows
 
 
+def stage_terminal(directory, owners, staged):
+    """Submit just the installed private distributions with the existing OSV batch."""
+    lock = terminal_runtime.PROJECT / 'uv.lock'
+    version = hashlib.sha256(lock.read_bytes()).hexdigest()[:12]
+    key = 'terminal@' + version
+    pins = terminal_runtime.installed()
+    owners[key] = dict(tool='terminal', version=version, evidence=set(),
+                       lock_matches=pins == terminal_runtime.locked())
+    if not pins:
+        owners[key]['coverage_note'] = 'Private terminal environment missing'
+        return key, pins
+    sbom = directory / 'terminal.cdx.json'
+    sbom.write_text(json.dumps(dict(bomFormat='CycloneDX', specVersion='1.5', version=1,
+        components=[dict(type='library', name=name, version=v, purl=f'pkg:pypi/{name}@{quote(v)}')
+                    for name,v in sorted(pins.items())])))
+    staged[sbom] = key, 'installed distributions', 'terminal/site-packages'
+    return key, pins
+
+
 def scan(mise, home, env, log, *, persist_reviews=None, defer_reviews=False):
     def mise_output(*args):
         proc = subprocess.run([mise, '-C', home, *args], cwd=home, env=env, text=True, capture_output=True, timeout=30)
@@ -274,10 +293,25 @@ def scan(mise, home, env, log, *, persist_reviews=None, defer_reviews=False):
                 except Exception as error:
                     errors.append(f'{owner}: {error}')
 
+        ui = None
+        if (home/'.config/mise/scripts/terminal_runtime.py').is_file() and home == Path.home():
+            try:
+                ui, pins = stage_terminal(evidence_dir, owners, staged)
+            except (OSError, TypeError, ValueError, KeyError) as error:
+                errors.append(f'Terminal inventory unavailable: {error}')
         rows = []
-        if roots:
+        if roots or staged:
             rows = scanner_rows(scanner, scratch, [*dict.fromkeys(roots.values()), evidence_dir], env, log, errors)
         summarize_sources(rows, roots, staged, owners)
+        if ui:
+            record = owners[ui]
+            scanned = {terminal_runtime.normalize(p['name']):p['version'] for p in record['packages']
+                       if p['ecosystem'].lower() == 'pypi'}
+            if scanned != pins:
+                errors.append('OSV did not confirm every installed terminal distribution')
+            if record['findings']:
+                audit_reviews.sign_findings(record, terminal_runtime.SITE)
+                record['update'] = dict(state='locked')
         affected = [key for key in roots if owners[key]['findings']]
         if affected:
             try:

@@ -1,6 +1,7 @@
 """Integration checks against a private, disposable Git remote."""
 from pathlib import Path
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,53 @@ class PromotionTests(unittest.TestCase):
         self.call('sh',str(SCRIPTS/'rollback-verified.sh'),self.good)
         self.assertEqual(self.git('rev-parse','HEAD^{tree}'),self.git('rev-parse',self.good+'^{tree}'))
         self.assertEqual(self.verified(),newer)
+
+    @unittest.skipUnless(shutil.which('mise'), 'requires the native Mise CLI')
+    def test_maintenance_execs_promoted_revision_with_lock_and_original_report(self):
+        home = self.root/'restart-home'
+        live = home/'.config/mise'
+        binary = home/'.local/bin/mise'
+        binary.parent.mkdir(parents=True)
+        binary.symlink_to(shutil.which('mise'))
+        config = f'[bootstrap.packages]\n[bootstrap.repos]\n"~/.config/mise" = {{url="{self.remote}",ref="verified"}}\n'
+        scripts = self.repo/'scripts'
+        scripts.mkdir()
+        for source in SCRIPTS.glob('*.py'):
+            shutil.copyfile(source,scripts/source.name)
+        self.git('add','scripts')
+        old = self.publish(config)
+        self.promote(old)
+        self.git('clone','-b','verified',str(self.remote),str(live))
+        (scripts/'maintenance.py').write_text("""
+import sys, fcntl, json, os
+from pathlib import Path
+import run_control
+root = Path(__file__).resolve().parents[1]
+path = Path.home()/'.local/state/mise/maintenance/update.lock'
+lock, report, start = run_control.resume(path, root)
+assert run_control.RESTART not in os.environ and not os.get_inheritable(lock.fileno())
+assert sys.argv[1:] == ['--json','--scheduled']
+with path.open('a') as contender:
+    try:
+        fcntl.flock(contender, fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(json.dumps(report))
+    else:
+        raise RuntimeError('Lost maintenance lock')
+""")
+        self.git('add','scripts')
+        target = self.publish(config+'# next release')
+        self.promote(target)
+        env=dict(HOME=str(home),PATH='/usr/bin:/bin',GIT_CONFIG_GLOBAL=os.devnull,
+                 GIT_CONFIG_NOSYSTEM='1',USER='tester',PYTHONDONTWRITEBYTECODE='1')
+        result=subprocess.run([sys.executable,'-B',live/'scripts/maintenance.py','--json','--scheduled'],
+                              cwd=home,env=env,capture_output=True,text=True,timeout=35)
+        self.assertEqual(result.returncode,0,(result.stderr[-300:],result.stdout[-500:]))
+        report=json.loads(result.stdout)
+        self.assertEqual(report['restarted_from'],old)
+        self.assertEqual(report['setup_revision'],target)
+        self.assertEqual(list(report['results']),['shell-repositories'])
+        self.assertEqual(report['results']['shell-repositories']['changes'][0]['before'],old)
         self.git('push','origin','main')
         self.promote(self.git('rev-parse','HEAD'))
         self.assertEqual(self.verified(),self.git('rev-parse','HEAD'))

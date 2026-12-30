@@ -21,4 +21,10 @@ if [ "${usage_interactive:-false}" = true ]; then set -- "$@" --interactive; fi
 if [ "${usage_early:-false}" = true ]; then set -- "$@" --early; fi
 # Usage exports a shell-quoted vector. Decode once with shlex, never eval.
 if [ -n "${usage_targets:-}" ]; then set -- "$@" "--targets=$usage_targets"; fi
+case "${1:-}" in
+  --list|--check|--status|--inspect|--health|--history|--dependencies|--storage)
+    export MISE_AUTO_INSTALL=0 ;;
+  --security|--cleanup)
+    if [ "${usage_apply:-false}" != true ]; then export MISE_AUTO_INSTALL=0; fi ;;
+esac
 exec "$HOME/.local/bin/mise" -C "$HOME" exec -- python "$HOME/.config/mise/scripts/maintenance.py" "$@"

@@ -2,9 +2,14 @@
 import json
 from pathlib import Path
 import tomllib
+from verification import LINUX
 
 root = Path(__file__).resolve().parents[1]
 config = tomllib.loads((root / 'config.toml').read_text())
+assert config['settings']['task']['run_auto_install'] is False
+minimum = config['min_version']
+assert minimum and LINUX[0]['mise'] == minimum, 'Minimum Mise release differs from the CI matrix'
+assert f'Use Mise {minimum} or later.' in (root/'README.md').read_text(), 'Document the supported Mise minimum'
 # Every tracked shell link must resolve within this repository on a new Mac.
 for name, entry in config['dotfiles'].items():
     prefix = '~/.config/mise/'

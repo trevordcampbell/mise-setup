@@ -100,7 +100,7 @@ def retained(home, state, env, config, versions, *, refresh=False):
 
 
 def build(home, state, prefix, env, manifest, observations, versions, errors, *, refresh=False,
-          applications=Path('/Applications')):
+          applications=Path('/Applications'), running=None):
     items = []
     recent = app_versions.saved_results(state)
     catalogue = app_versions.catalogue(home)
@@ -131,6 +131,7 @@ def build(home, state, prefix, env, manifest, observations, versions, errors, *,
                 stamp, last = recent.get(t.key, (None, {}))
                 row['app_status'] = app_versions.reconcile(
                     t.key, row['value'], row['receipt'], owner, catalogue.get(t.key, {}), last, stamp)
+                row['app_status'] = app_versions.live_status(row['app_status'], t.key, running)
                 if owner['state'] != 'verified':
                     errors[t.key] = owner['detail']
         items.append(row)

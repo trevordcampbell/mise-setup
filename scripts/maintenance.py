@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 from urllib.request import Request
 
 if __package__:
+    from . import run_control, terminal_runtime
     from .checked_http import urlopen
     from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
@@ -38,6 +39,7 @@ if __package__:
         dependency_coverage, dependency_detail, dependency_table, dependency_trend, owner_fix_text, review_overview)
     from .version_comparison import compare_numeric_versions, numeric_version
 else:
+    import run_control, terminal_runtime
     from checked_http import urlopen
     import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
@@ -60,6 +62,9 @@ ENV = dict(os.environ, PATH=f'{HOME}/.local/bin:{HOME}/.local/share/mise/shims:/
 for key in list(ENV):
     if key.startswith('MISE_') and key != 'MISE_YES':
         del ENV[key]
+ENV.pop(run_control.RESTART, None)
+if os.environ.get('MISE_AUTO_INSTALL') in ('0', 'false'):
+    ENV['MISE_AUTO_INSTALL'] = '0'
 
 
 def now():
@@ -671,7 +676,7 @@ def entity(name, value, kind='version', **details):
 
 def snapshot(name):
     config = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))
-    if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift', 'package-previews', 'cleanup'):
+    if name in ('audit', 'dependency-audit', 'shell-doctor', 'cache', 'bootstrap-drift', 'package-previews', 'cleanup', 'terminal'):
         return {}  # These stages do not change installed versions.
     if name == 'mise':
         return {'mise': entity('Mise', read_command([MISE, '--version']).split()[0])}
@@ -950,6 +955,7 @@ def rotate_logs(limit=5_000_000):
 
 
 def save_report(report, scheduled=False, keep=60):
+    app_versions.remember(STATE, report, atomic_write)
     destination = 'last-check.json' if report['check_only'] else 'last-run.json'
     text = json.dumps(report, indent=2) + '\n'
     last_scan = STATE / 'last-completed-scan.json'
@@ -1636,6 +1642,8 @@ def health():
         return {'state': 'healthy', 'detail': f'{age / 3600:.1f} hours ago', 'finished_at': report['finished_at']}
     check('scheduled-freshness', freshness)
     if CONFIG.is_file() and tomllib.loads(CONFIG.read_text()).get('vars', {}).get('host_maintenance'):
+        if (CONFIG.parent/'scripts/terminal_runtime.py').is_file():
+            check('terminal', terminal_runtime.status)
         check('bootstrap-release', verified_release)
         release = checks.get('bootstrap-release', {})
         if release.get('main'):
@@ -2082,7 +2090,7 @@ def list_managed(console, manifest, words, full, interactive):
         errors['retention'] = str(error)
         versions = {}
     rows = managed_inventory.build(HOME, STATE, PREFIX, ENV, manifest, values, versions, errors,
-                                   refresh=console.verbose, applications=APPLICATIONS)
+                                   refresh=console.verbose, applications=APPLICATIONS, running=pending_app_open)
     if interactive and console.ui and sys.stdin.isatty() and sys.stderr.isatty():
         try:
             if __package__:
@@ -2184,6 +2192,22 @@ def main(argv=None):
         finally:
             if 'console' in scratch:
                 scratch['console'].stop_progress()
+
+
+def pending_app_open(key):
+    return zoom_open() if key == 'brew-cask:zoom' else is_running(APPLICATIONS / app_ownership.APPS[key][0])
+
+
+def pending_upgrade():
+    """Do not coalesce if an eligible tool, changed launcher or terminal needs attention."""
+    version = json.loads(read_command([MISE, 'version', '--json']))
+    if version['version'].split()[0] != version['latest']:
+        return True
+    if json.loads(read_command([MISE, 'outdated', '--global', '--json'])) != {}:
+        return True
+    packages = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))['bootstrap']['packages']
+    return (app_ownership.health(PREFIX, APPLICATIONS, packages)['state'] != 'healthy'
+            or terminal_runtime.status()['state'] != 'healthy')
 
 
 def dispatch(argv, scratch):
@@ -2290,7 +2314,9 @@ def dispatch(argv, scratch):
         console.summary(saved, show_steps=True)
         return 0
     STATE.mkdir(parents=True, exist_ok=True)
-    with (STATE / 'update.lock').open('a') as lock:
+    lock_path = STATE / 'update.lock'
+    resume = run_control.resume(lock_path, CONFIG.parent)
+    with (resume[0] if resume else lock_path.open('a')) as lock:
         scheduled_update = args.scheduled and not args.check
         attempted_at, attempted = now(), time.monotonic()
         if not acquire_update_lock(lock, SCHEDULED_LOCK_WAIT if scheduled_update else 0):
@@ -2306,7 +2332,7 @@ def dispatch(argv, scratch):
         updates_tools = (not any([args.check, args.cleanup, args.storage, args.pymol, args.backplane, args.zoom])
                          and (not args.security or args.apply)
                          and (not targets or any(t.group == 'Tools' for t in targets)))
-        if updates_tools:
+        if updates_tools and not resume:
             try:
                 for name in ('marktext', 'pymol'):
                     maintenance_support.track_app(MISE, HOME, STATE, name)
@@ -2358,9 +2384,25 @@ def dispatch(argv, scratch):
             report.update(origin='targeted', targets=[t.slug for t in targets], early=args.early)
         else:
             previous = load_report(STATE / 'last-run.json')
-            report['inventory_before'], report['inventory_errors_before'] = inventory()
-            report['since_previous_run'] = background_changes(previous, report['inventory_before'], report['inventory_errors_before'])
-        if console.verbose:
+            installed_wrapper = (CONFIG.parent / 'scripts/maintenance.py').resolve() == Path(__file__).resolve()
+            if resume:
+                _, report, started = resume
+            else:
+                if installed_wrapper:
+                    report['setup_revision'] = run_control.revision(CONFIG.parent)
+                if (scheduled_update and installed_wrapper and not args.sync and complete_assessment(previous or {})
+                        and run_control.duplicate(STATE, previous, inventory, setup_signature, pending_app_open,
+                                                  pending_upgrade, report['setup_revision'])):
+                    attempt = dict(state='coalesced', origin='scheduled', started_at=attempted_at, finished_at=now(),
+                                   elapsed_seconds=round(time.monotonic()-attempted,3),
+                                   reused=previous['finished_at'], source=previous['origin'])
+                    atomic_write(STATE/'last-coalesced.json', json.dumps(attempt, indent=2)+'\n')
+                    console.say(json.dumps(attempt) if args.json_output else
+                                f"Already checked · reused {attempt['source']} run from {attempt['reused']}", force=True)
+                    return 0
+                report['inventory_before'], report['inventory_errors_before'] = inventory()
+                report['since_previous_run'] = background_changes(previous, report['inventory_before'], report['inventory_errors_before'])
+        if console.verbose and not resume:
             console.say('Previewing maintenance updates' if args.check else 'Running maintenance updates')
         records = {}
         catalogue = None
@@ -2454,6 +2496,9 @@ def dispatch(argv, scratch):
                             report['errors'].append(name)
                     result['changes'] = (compare(before, after, unverified_stages=unverified_stages)
                                          if before is not None and after is not None else [])
+                    if name == 'terminal' and result.get('repaired'):
+                        result['changes'].append(dict(id='terminal/runtime', name='Terminal interface',
+                            kind='repair', before='needs repair', after='restored', action='restored'))
                     for binary in repaired:
                         result['changes'].append(dict(id=f'{name}/bin/{binary}', name=binary,
                                                       kind='launcher', before=None, after='restored', action='restored'))
@@ -2500,11 +2545,29 @@ def dispatch(argv, scratch):
                     report['errors'].append('package-previews')
                     report['results']['package-previews'] = dict(state='failed', error=str(exc))
                 finish_report(report, started)
+                app_versions.remember(STATE, report, atomic_write)
                 atomic_write(STATE / 'last-targeted.json', json.dumps(report, indent=2) + '\n')
                 console.summary(report)
                 return 130 if report.get('interrupted') else int(bool(report['errors']))
             repo_args = ['status', '--json'] if args.check else ['update', '--skip-dirty', '-y']
-            step('shell-repositories', lambda: command([MISE, 'bootstrap', 'repos', *repo_args], log, timeout=600))
+            if not resume:
+                step('shell-repositories', lambda: command([MISE, 'bootstrap', 'repos', *repo_args], log, timeout=600))
+                if installed_wrapper and not args.check and not report.get('interrupted'):
+                    target = run_control.revision(CONFIG.parent)
+                    if target != report['setup_revision']:
+                        console.stop_progress()
+                        log.write(f'[{now()}] Restarting maintenance on verified revision {target}\n')
+                        log.flush()
+                        try:
+                            run_control.restart(CONFIG.parent, lock, report, started, target)
+                        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                            report['results']['shell-repositories'].update(state='failed',error=str(exc))
+                            if 'shell-repositories' not in report['errors']:
+                                report['errors'].append('shell-repositories')
+                            finish_report(report, started)
+                            save_report(report, args.scheduled)
+                            console.summary(report)
+                            return 1
             host_managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
             automatic = args.scheduled and host_managed
             if not args.check:
@@ -2557,8 +2620,11 @@ def dispatch(argv, scratch):
                     return {'state': 'checked', 'plan_issues': [f'Could not check global tool release-age holds: {error}']}
             step('tools', blocked_tools if 'mise' in report['errors'] else global_tools)
             manifest = tomllib.loads(CONFIG.read_text())
+            if host_managed and (CONFIG.parent/'scripts/terminal_runtime.py').is_file():
+                step('terminal', lambda: terminal_runtime.maintain(args.check or 'tools' in report['errors'], CONFIG.parent))
             packages = manifest['bootstrap']['packages']
             pending = {}
+            previews = {}
 
             def independent_work():
                 # Audits read the now-stable global tool store. All installers stay
@@ -2572,6 +2638,13 @@ def dispatch(argv, scratch):
                             raise RuntimeError(f'Cannot resolve effective packages: {message}')
                         step('package-previews',failed_packages)
                         packages = getattr(error, 'confirmed', {})
+                if args.check and host_managed and not report.get('interrupted'):
+                    # These native probes are read-only. Resolve their futures in
+                    # normal report order, with the same error and timeout handling.
+                    pool = scratch['stack'].enter_context(ThreadPoolExecutor(max_workers=2))
+                    previews['bootstrap-drift'] = pool.submit(machine_checks.bootstrap, MISE, HOME, ENV)
+                    if 'package-previews' not in report['results']:
+                        previews['package-previews'] = pool.submit(host_cleanup.package_check, MISE, HOME, STATE, ENV)
                 if app_versions.TAP in records and not report.get('interrupted'):
                     pool = scratch['stack'].enter_context(ThreadPoolExecutor(max_workers=1))
                     tap_future = pool.submit(app_versions.tap_version)
@@ -2622,9 +2695,11 @@ def dispatch(argv, scratch):
                 else:
                     step(key, lambda k=key: cask_update(k, args.check, log, command, pending.get(k)))
             if args.check:
-                step('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
-                if host_managed and 'package-previews' not in report['results']:
-                    step('package-previews',lambda:host_cleanup.package_check(MISE, HOME, STATE, ENV))
+                if previews:
+                    for name, probe in previews.items():
+                        step(name, probe.result)
+                else:
+                    step('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
             if scratch['root']:
                 try:
                     report['temporary_installer_bytes'] = host_cleanup.size(scratch['root']/'system-brew/casks')

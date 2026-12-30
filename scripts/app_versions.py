@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import re
+import subprocess
 import time
 
 if __package__:
@@ -116,6 +117,18 @@ def compare(token, installed, raw):
 def saved_results(state):
     """One recent observation per app. A failed newer check supersedes earlier success."""
     recent = {}
+    # Once migrated, never resurrect a stale success from an older full report.
+    try:
+        saved = json.loads((state / 'app-observations.json').read_bytes())
+        for key, entry in saved.items():
+            if (key in app_ownership.APPS and fresh(entry['at'])
+                    and isinstance(entry['result'], dict)):
+                recent[key] = entry['at'], entry['result']
+        return recent
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
     for name in ('run','check','targeted'):
         try:
             run = json.loads((state / f'last-{name}.json').read_bytes())
@@ -128,6 +141,43 @@ def saved_results(state):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return recent
+
+
+def remember(state, report, write):
+    """Called under the maintenance lock, before rotating any report."""
+    if not fresh(report.get('finished_at')):
+        return
+    rows = saved_results(state)
+    stamp = report['finished_at']
+    for key, result in report['results'].items():
+        if key in app_ownership.APPS and stamp >= rows.get(key, ('',))[0]:
+            rows[key] = stamp, result
+    saved = {}
+    for key, (when, result) in rows.items():
+        entry = {k: result[k] for k in ('state', 'running', 'after', 'vendor_check') if k in result}
+        entry['app_status'] = {'cask': result.get('app_status', {}).get('cask', {})}
+        saved[key] = dict(at=when, result=entry)
+    write(state / 'app-observations.json', json.dumps(saved, indent=2) + '\n')
+
+
+def live_status(status, key, running):
+    """Only pending updates need a live process check. No network or installer."""
+    if not running or status['state'] not in ('deferred', 'update-available', 'authorization'):
+        return status
+    try:
+        busy = running(key)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        busy = None
+    suffix = ' · ' + status['target'] if status.get('target') else ''
+    if busy is None:
+        return dict(status, running=None, state='update-available', detail='App activity unknown' + suffix)
+    if busy:
+        return dict(status, running=True, state='deferred', detail='Deferred while open' + suffix)
+    if key == 'brew-cask:zoom':
+        return dict(status, running=False, state='authorization', detail='Needs approval · run maintenance:zoom')
+    if key == 'brew-cask:blender' and status['cask']['relation'] != 'cask ahead':
+        return dict(status, running=False, state='update-available', detail='Waiting for cask' + suffix)
+    return dict(status, running=False, state='update-available', detail='Ready to update' + suffix)
 
 
 def same_release(token, installed, observed):
@@ -147,6 +197,9 @@ def detail(status):
     if vendor.get('source') != 'homebrew/cask':
         fields.append("vendor " + (vendor.get('available') or vendor.get('state') or 'unknown'))
     fields.append("ownership " + status['ownership']['state'])
+    if fresh(vendor.get('checked_at')):
+        when = datetime.fromisoformat(vendor['checked_at']).astimezone()
+        fields.append(when.strftime('checked %b %d %H:%M %Z'))
     return ' · '.join(fields)
 
 
@@ -171,7 +224,7 @@ def reconcile(key, installed, receipt, owner, cask, result, stamp):
     relation = {'match':'match', 'app ahead':'app ahead','receipt ahead':'cask ahead'}.get(
         comparison['status'], 'unknown')
     rec = receipt.get('status')
-    data = dict(installed=installed, ownership=owner,
+    data = dict(installed=installed, ownership=owner, last_attempt=stamp,
                 cask=dict(cask, relation=relation, display=comparison.get('display')),
                 vendor=dict(state=vendor.get('state','unverified'), available=vendor.get('available'),
                             source='homebrew/cask' if token == 'zoom' else 'publisher',
@@ -186,6 +239,8 @@ def reconcile(key, installed, receipt, owner, cask, result, stamp):
         return outcome('review', 'Receipt newer than installed app')
     if rec == 'different' or (rec == 'app ahead' and not owner.get('self_updating')):
         return outcome('review', 'Unexpected receipt difference')
+    if result.get('state') in ('failed', 'interrupted'):
+        return outcome('unverified', 'Last check incomplete · retry maintenance:check')
     if vendor.get('state') == 'update-available':
         target = vendor.get('available')
         data['target'] = target
