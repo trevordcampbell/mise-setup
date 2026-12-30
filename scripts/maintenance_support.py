@@ -47,6 +47,54 @@ def install_command(args):
     )
 
 
+def track_app(mise, home, state, name):
+    """Teach Mise these two isolated manifests require no tools. Never grant trust."""
+    if state != home / '.local/state/mise/maintenance' or name not in ('marktext', 'pymol'):
+        return
+    path = state / name / 'config.toml'
+    if not path.is_file():
+        return
+    if path.resolve() != path:
+        raise ValueError(f'Unexpected generated manifest path for {name}')
+    # Only read a generated package declaration as global config. Reject even
+    # valid TOML if it contains tools, hooks, templates or other settings.
+    config = tomllib.loads(path.read_text())
+    package = 'macos-app:' + name
+    fields = config.get('bootstrap', {}).get('packages', {}).get(package)
+    if (not isinstance(fields, dict) or config != {'bootstrap': {'packages': {package: fields}}}
+            or set(fields) != {'version','url','sha256','artifact','adopt','os'}
+            or fields['adopt'] is not True or fields['os'] != 'macos/arm64'
+            or not all(isinstance(v, str) and not re.search(r'[{}\r\n]|{%', v)
+                       for k, v in fields.items() if k != 'adopt')):
+        raise ValueError(f'Refusing to track unexpected {name} manifest')
+    root = state.parent
+    for link in (root / 'tracked-configs').glob('*'):
+        if link.is_symlink() and link.readlink() == path:
+            needs = root / 'tracked-needs' / link.name
+            if needs.is_file() and not needs.is_symlink() and needs.stat().st_mtime_ns >= path.stat().st_mtime_ns:
+                try:
+                    if json.loads(needs.read_text()).get('needs') == []:
+                        return
+                except (ValueError, AttributeError):
+                    pass
+    # 'install' records needs, whereas --dry-run and bootstrap packages do not.
+    # Only state is shared. Keep the tool store, home, cwd and cache disposable.
+    with tempfile.TemporaryDirectory(prefix='mise-app-tracking-') as temp:
+        d = Path(temp).resolve()
+        env = dict(HOME=str(d), PATH='/usr/bin:/bin', MISE_OFFLINE='1', MISE_AUTO_INSTALL='false',
+                   MISE_UPGRADE_AUTO_PRUNE='false', MISE_STATE_DIR=str(root),
+                   MISE_CONFIG_DIR=str(path.parent), MISE_GLOBAL_CONFIG_FILE=str(path),
+                   MISE_SYSTEM_CONFIG_FILE=str(d / 'absent.toml'), MISE_DATA_DIR=str(d / 'data'),
+                   MISE_CACHE_DIR=str(d / 'cache'), MISE_OVERRIDE_CONFIG_FILENAMES='__absent__.toml',
+                   MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES='__absent_versions__')
+        def call(*args):
+            return subprocess.check_output([mise, *args], cwd=d, env=env, text=True,
+                                           stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+        if json.loads(call('ls', '--current', '--json')) != {}:
+            raise RuntimeError(f'Unexpected tool requests in {name} manifest')
+        call('install')
+
+
 def live_packages(mise, home, env, manifest):
     """Use the effective bootstrap declarations, including higher-precedence skips."""
     packages = manifest.get('bootstrap', {}).get('packages', {})

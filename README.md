@@ -98,6 +98,45 @@ mise run fonts:check
 mise run fonts:update
 ```
 
+### Find installed software
+
+Use `mise run maintenance:list` for the Mac inventory. The native `mise list`, `mise ls` and shell integration keep their standard behavior. The right column gives the name to use with the maintenance commands.
+
+```sh
+mise run maintenance:list
+mise run maintenance:list grok backplane
+mise run maintenance:list rust --verbose
+mise run maintenance:list --interactive
+mise run maintenance:list --all
+mise run maintenance:list --json
+```
+
+Search by name, category, version, project or ID. In the interactive view, type to filter, press Enter to browse with the arrow keys, Ctrl+F to search again and Esc to exit. The browser reads one local snapshot and never starts an update. Plain terminals and pipes get text. JSON includes all groups by default, plus counts and read errors. The report may contain local project names. Keep it private.
+
+The default groups include apps, CLI tools, directly requested native commands, managers, font families and retained versions. `--all` also shows linked packages, individual fonts, repositories, completions, deployment rules and configured jobs. Use `maintenance:health` for live service checks. Only rows with an update name can be targeted. Full maintenance handles the setup, repositories and variable fonts together.
+
+The app column uses live bundle or installed release data. A ◇ marks a differing or unavailable cask receipt. Filter by app or use `--verbose` to see the recorded version. A receipt can lag a vendor update. Maintenance leaves ownership metadata intact and uses the live app for comparisons. Unknown release formats stay distinct. The receipt alone cannot prove an update is available.
+
+Retained Rust rows identify direct toolchain pins in top-level projects under `~/code`, `~/Developer`, `~/Projects` and `~/src`. Values marked ≈ use the last cleanup's size measurement. `--verbose` measures sizes again and runs the broader read-only Rust policy check. Cleanup still verifies its full set of safeguards before removal. For other tools, the queued time is the earliest removal time, subject to active processes.
+
+### Update selected items
+
+```sh
+mise run maintenance:check grok-build backplane
+mise run maintenance:update grok-build
+mise run maintenance:check --early agy grok-build
+mise run maintenance:update --early agy grok-build
+mise run maintenance:inspect --source targeted
+```
+
+Tab completion uses the installed manifest. Names, quoted display names, exact IDs and unique prefixes work. `grok` selects Grok Build, `t3` selects T3 Code Nightly, `claude` selects Claude Code and `claude-desktop` selects Claude Desktop. A typo or ambiguous name stops the entire selection before installation. Local package exclusions apply.
+
+`--early` requires explicit targets. It relaxes release age only for those selections and that invocation. Mise tools use a zero minimum release age. MarkText, PyMOL and Backplane use their normal release channels without the 24-hour hold. Package managers and self-updaters may have independent policies. Running-app deferrals, channel checks, integrity checks, Zoom authorization and Backplane’s own update guard still apply. The scheduled policy stays at 24 hours.
+
+Targeted checks and updates use the maintenance lock and the same app installers as full maintenance. Required native dependencies may change along with a requested package. These runs skip unrelated setup, cleanup and security scans and write `last-targeted.json` separately. They leave the full update, preview and audit reports intact. Run the full command without names for normal maintenance.
+
+For MarkText and PyMOL, the wrapper validates each generated package-only manifest and lets Mise record its empty tool requirements offline. It uses a disposable home, tool store and cache with the host tracking state. No project trust changes are needed. A missing record is repaired before a tool update.
+
 ### Choose a maintenance run
 
 | Command | Scope |

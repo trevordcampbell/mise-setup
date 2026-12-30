@@ -56,14 +56,14 @@ def installed(home):
     return tag[1:]
 
 
-def stable(now):
+def stable(now, *, early=False):
     releases = github_json(FEED + '?per_page=100')
     candidates = []
     for release in releases:
         match = TAG.fullmatch(release['tag_name'])
         if match and not release['draft'] and not release['prerelease']:
             published = datetime.fromisoformat(release['published_at'].replace('Z', '+00:00'))
-            if published + timedelta(hours=24) <= now:
+            if published + timedelta(hours=0 if early else 24) <= now:
                 candidates.append(tuple(map(int, match[1].split('.'))))
     if not candidates:
         raise ValueError('No eligible stable Backplane release found in the last 100 releases.')
@@ -159,9 +159,9 @@ def install(home, release, run):
         subprocess.run([register, '-f', app], timeout=30, capture_output=True, check=False)
 
 
-def maintain(home, check, run):
+def maintain(home, check, run, *, early=False):
     before = installed(home)
-    version = stable(datetime.now(timezone.utc))
+    version = stable(datetime.now(timezone.utc), early=early)
     evidence = dict(source=FEED, installed=before, available=version, channel='stable')
     if before:
         current, target = (tuple(map(int, value.split('.'))) for value in (before, version))

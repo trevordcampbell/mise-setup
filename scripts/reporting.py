@@ -192,6 +192,8 @@ class Console:
             counts.append(plural(len(security), prefix + 'advisory', prefix + 'advisories'))
         elif report.get('origin') == 'fast':
             counts.append('tools only · audits and apps skipped')
+        elif report.get('origin') == 'targeted':
+            counts.append(('early · ' if report.get('early') else '') + ', '.join(report['targets']))
         elif not audit and report.get('schema_version', 0) >= 4:
             counts.append('audit did not run')
         if audit.get('inactive_vulnerabilities'):
@@ -287,6 +289,11 @@ def collect(report, verbose=False):
         vendor = result.get('vendor_check', {})
         stage_plans = [p for p in plans if p.get('stage') == name] or result.get('plans', [])
         messages = [msg.strip() for msg in result.get('notes', [])]
+        receipt = result.get('receipt', {})
+        if receipt.get('status') in ('app ahead','receipt ahead','different') and (verbose or report.get('targets')):
+            notes.append(f"{title} · {receipt['status']} · receipt {receipt['display']}")
+        elif receipt.get('status') in ('unreadable', 'multiple'):
+            limits.append(f"{title}: cannot reconcile ownership ({receipt['status']} receipts).")
         # Older reports counted a running self-updater as a confirmed deferral.
         self_updating = state == 'self-updating' or (state in ('checked', 'deferred-running-app') and not stage_plans
                         and not vendor and 'installed app is running and updates itself' in messages)
@@ -295,9 +302,11 @@ def collect(report, verbose=False):
         elif state == 'blocked':
             waiting.append(f"{title} — {result['detail']}")
         elif self_updating:
-            if verbose:
+            if vendor.get('state') == 'update-available':
+                waiting.append(f"{title}: {vendor['available']} available via the built-in updater.")
+            elif verbose:
                 notes.append(f'{title} uses its own updater while open.')
-        elif state == 'deferred-running-app':
+        elif state == 'deferred-running-app' or result.get('running') and stage_plans:
             target = ', '.join(format_change(p, planned=True) for p in stage_plans) or title
             waiting.append(f'{target} — close the app before the next run.')
         elif state == 'deferred-authorization':

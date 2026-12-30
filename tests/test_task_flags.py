@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -16,6 +17,7 @@ class TaskFlagsTests(unittest.TestCase):
     def test_help_and_forwarding_use_the_same_flags(self):
         tasks = tomllib.loads((ROOT / 'config.toml').read_text())['tasks']
         cases = {
+            'maintenance:list': (['--list'], ['--json', '--all']),
             'maintenance:update': ([], ['--verbose', '--json', '--fast']),
             'maintenance:storage': (['--storage'], ['--json']),
             'maintenance:security': (['--security'], ['--verbose', '--json', '--apply']),
@@ -35,8 +37,13 @@ class TaskFlagsTests(unittest.TestCase):
             config = home / '.config/mise'
             (config / 'scripts').mkdir(parents=True)
             shutil.copyfile(ROOT / 'scripts/run-maintenance.sh', config / 'scripts/run-maintenance.sh')
+            for module in ('managed', 'maintenance_support', 'report_formatting'):
+                shutil.copyfile(ROOT / f'scripts/{module}.py', config / f'scripts/{module}.py')
+            python = home / '.local/share/mise/installs/python/latest/bin/python'
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
             # Load the real task definitions in an isolated home with no tool installs.
-            lines = []
+            lines = ['[bootstrap.packages]', '"brew-cask:grok-build-app" = "latest"']
             for name in cases:
                 lines.append(f'[tasks."{name}"]')
                 lines.extend(f'{key} = {json.dumps(value)}' for key, value in tasks[name].items())
@@ -74,3 +81,12 @@ class TaskFlagsTests(unittest.TestCase):
             result = run('maintenance:inspect', '--run', '2')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines()[-2:], ['--inspect', '--run=2'])
+            for mode in ('update','check'):
+                result = run('maintenance:' + mode, '--early', 'agy', 'Grok Build')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-2:], ['--early', "--targets=agy 'Grok Build'"])
+                result = subprocess.run([shutil.which('mise'), '__complete_word__', '--shell', 'zsh',
+                                         '--line', f'mise run maintenance:{mode} --early agy gro'],
+                                        cwd=home, env=env, text=True, capture_output=True, timeout=20)
+                self.assertIn('grok-build', result.stdout, result.stderr)
+            self.assertIn('--interactive', run('maintenance:list','--interactive').stdout.splitlines())

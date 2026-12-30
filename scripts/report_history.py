@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import statistics
 
-SOURCES = {'update': 'run', 'preview': 'check', 'security': 'security', 'fast': 'fast',
+SOURCES = {'update': 'run', 'preview': 'check', 'security': 'security', 'fast': 'fast', 'targeted': 'targeted',
            'verify': 'verify', 'health': 'health'}
 
 

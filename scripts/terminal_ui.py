@@ -180,6 +180,8 @@ def notice(text, tone='warn'):
 
 
 def audit_lines(run, previous=None, *, detailed=False):
+    if run.get('origin') == 'targeted':
+        return
     results = run.get('results', {})
     audit = results.get('audit', {})
     deps = results.get('dependency-audit', {})
@@ -280,6 +282,8 @@ def compact(run, rows, previous=None, *, saved=False, detailed=False, audit=True
     failed = rows.failures or run.get('errors') or run['state'] in ('interrupted', 'failed')
     skipped = any(r['state'] == 'blocked' for r in results.values())
     context = [plural(len(results), 'step')]
+    if run.get('targets'):
+        context = [('early · ' if run.get('early') else '') + ', '.join(run['targets'])]
     if saved:
         context.insert(0, history.stamp(run))
     if preview:
@@ -313,6 +317,8 @@ def compact(run, rows, previous=None, *, saved=False, detailed=False, audit=True
             yield notice('Incomplete results · ' + ', '.join(run.get('errors', [])), 'bad')
         if 'shell-doctor' in run.get('errors', []):
             yield action('mise run shell:doctor')
+        elif run.get('targets'):
+            yield action('mise run maintenance:inspect --source targeted')
         elif preview:
             yield action('mise run maintenance:check')
         elif run.get('origin') == 'security':
@@ -329,7 +335,10 @@ def compact(run, rows, previous=None, *, saved=False, detailed=False, audit=True
         if changed or failed:
             yield Text('Available', 'bold')
         yield changes(rows.available, 'info', detailed, urls)
-        yield action('mise run maintenance:update')
+        command = 'mise run maintenance:update'
+        if run.get('targets'):
+            command += (' --early ' if run.get('early') else ' ') + shlex.join(run['targets'])
+        yield action(command)
     for message in dict.fromkeys(rows.waiting):
         yield row('↷', message, 'warn')
     planned_repos = {p.get('id') for p in run.get('planned_changes', [])
@@ -492,6 +501,64 @@ def dependencies(console, report, selected):
             console.print(action('mise run maintenance:dependencies --tool ' + shlex.quote(plain(matched[0]['tool']))))
     for reason, names in reporting.dependency_coverage(owners).items():
         console.print(notice(reason + ' · ' + ', '.join(names)))
+
+
+def inventory(console, items, counts, errors, filtered):
+    if __package__:
+        from . import managed_inventory as data
+    else:
+        import managed_inventory as data
+    wide = console.width >= 74
+    summary = ' · '.join(f"{counts.get(group, 0)} {group.lower()}" for group in ('Apps', 'Tools', 'Native'))
+    console.print(heading('This Mac', 'info', summary, f'{len(items)} shown' if filtered else ''))
+    if not items:
+        console.print(notice('No matches. Try a shorter name or a category such as apps.', 'quiet'))
+    differences = 0
+    for group in data.GROUPS:
+        records = [r for r in items if r['group'] == group]
+        if not records:
+            continue
+        tone = 'hint' if group in ('Apps', 'Managers') else 'info' if group == 'Tools' else 'quiet'
+        section = Table.grid(expand=True, padding=(0, 1))
+        section.add_column(ratio=1)
+        section.add_column()
+        has_targets = any(r.get('slug') for r in records)
+        section.add_row(line((group, 'bold ' + tone), ('  ' + str(len(records)), 'quiet')),
+                        Text('Update name' if has_targets else '', 'quiet'))
+        console.print()
+        console.print(section)
+        grid = Table.grid(expand=True, padding=(0, 1))
+        if wide:
+            grid.add_column(width=22)
+        grid.add_column(ratio=1)
+        if has_targets:
+            grid.add_column(width=19 if wide else min(17, console.width // 3), justify='right')
+        for r in records:
+            status = r.get('receipt', {}).get('status')
+            different = bool(status and status != 'match')
+            differences += int(different)
+            name = line(('◇ ' if different else '  ', 'hint'), (plain(r['name']), 'bold'))
+            version = line((plain(r['value']), 'warn' if r['value'] in ('missing','unverified') else 'ok'))
+            if different and (filtered or len(records) < 3):
+                version.append('  ' + data.detail(r), 'quiet')
+            if r.get('reason'):
+                version.append('  ' + data.detail(r), 'quiet')
+            cells = [name, version] if wide else [line(name, '  ', version)]
+            if has_targets:
+                cells.append(Text(plain(r.get('slug', '')), 'info'))
+            grid.add_row(*cells)
+        console.print(grid)
+    if differences:
+        console.print(row('◇', 'Installed version shown · package receipt differs or is unavailable', 'hint'))
+    for key, problem in errors.items():
+        console.print(notice(f'{key} · {problem}', 'bad'))
+    if items:
+        console.print()
+        console.print(line(('Search  ', 'quiet'), ('mise run maintenance:list --interactive', 'info')))
+        choices = [r['slug'] for r in items if r.get('slug')]
+        if choices:
+            example = choices[0] if filtered else 'grok-build' if 'grok-build' in choices else choices[0]
+            console.print(line(('Preview ', 'quiet'), ('mise run maintenance:check ' + example, 'info')))
 
 
 def storage(console, report):

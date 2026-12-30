@@ -10,8 +10,8 @@ from scripts import terminal_runtime, reporting
 
 ui = terminal_runtime.load()
 assert ui is not None
-from scripts.inspector import Inspector
-from textual.widgets import Static
+from scripts.inspector import Inspector, Inventory
+from textual.widgets import Static, Input, DataTable
 
 
 async def smoke():
@@ -33,6 +33,23 @@ async def smoke():
         await pilot.press('left', '1')
         assert inspector.section == 0
         assert inspector.query_one('#content', Static).size.width <= 32
+        await pilot.press('escape')
+    items = [dict(group='Apps', name='Grok Build', key='brew-cask:grok-build-app', slug='grok-build', value='3.0'),
+             dict(group='Tools', name='Rust', key='rust', slug='rust', value='1.100')]
+    ui.inventory(display, items, {'Apps':1,'Tools':1}, {}, False)
+    assert 'Grok Build' in stream.getvalue()
+    browser = Inventory(items, [], {})
+    async with browser.run_test(size=(78, 24)) as pilot:
+        await pilot.press('g','r','o','k')
+        assert browser.query_one(DataTable).row_count == 1
+        await pilot.press('enter')
+        assert browser.query_one(DataTable).has_focus
+        await pilot.press('ctrl+f')
+        assert browser.query_one(Input).has_focus
+        browser.query_one(Input).value = 'no-match'
+        await pilot.pause()
+        assert browser.query_one(DataTable).row_count == 0
+        await pilot.resize_terminal(36, 18)
         await pilot.press('escape')
 
 

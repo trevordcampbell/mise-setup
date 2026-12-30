@@ -3,14 +3,85 @@ from rich.console import Group
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Static, Button
+from textual.widgets import Static, Button, Input, DataTable
 
 if __package__:
-    from . import terminal_ui as ui, report_history as history, reporting
+    from . import terminal_ui as ui, report_history as history, reporting, managed_inventory
     from .report_formatting import label, outcome, plain
 else:
-    import terminal_ui as ui, report_history as history, reporting
+    import terminal_ui as ui, report_history as history, reporting, managed_inventory
     from report_formatting import label, outcome, plain
+
+
+class Inventory(App):
+    """Search one immutable snapshot. Selecting a row never performs an update."""
+    CSS = """
+    Screen { background: $surface; height: 24; }
+    #title, #details { height: auto; padding: 0 1; }
+    Input { height: 3; margin: 0; }
+    DataTable { height: 1fr; margin: 0 1; }
+    """
+    BINDINGS = [('escape', 'quit', 'Close'), ('ctrl+f', 'search', 'Filter')]
+
+    def __init__(self, items, words, errors):
+        super().__init__()
+        self.items, self.words, self.errors = items, words, errors
+        self.matches = []
+        self.console.push_theme(ui.theme())
+        if ui.palette() == ui.LIGHT:
+            self.theme = 'textual-light'
+
+    def compose(self) -> ComposeResult:
+        yield Static(id='title', markup=False)
+        yield Input(placeholder='Search apps, tools, versions or projects…')
+        yield DataTable(cursor_type='row', zebra_stripes=True)
+        yield Static(id='details', markup=False)
+
+    def on_mount(self):
+        table = self.query_one(DataTable)
+        table.add_columns('Name', 'Installed / status', 'Group', 'Update name')
+        self.query_one(Input).value = ' '.join(self.words)
+        self.populate()
+        self.action_search()
+
+    def action_search(self):
+        self.query_one(Input).focus()
+
+    def on_input_submitted(self):
+        self.query_one(DataTable).focus()
+
+    def on_input_changed(self):
+        self.populate()
+
+    def populate(self):
+        table = self.query_one(DataTable)
+        query = self.query_one(Input).value.strip()
+        self.matches = managed_inventory.select(self.items, [query] if query else [], full=True)
+        table.clear()
+        for item in self.matches:
+            table.add_row(*(Text(plain(value)) for value in
+                            (item['name'], item['value'], item['group'], item.get('slug', '—'))))
+        table.move_cursor(row=0, column=0)
+        hint = f'{len(self.matches)} of {len(self.items)}   ·   Enter browse   Ctrl+F filter   Esc close'
+        if self.errors:
+            hint += f'   ·   {len(self.errors)} incomplete'
+        self.query_one('#title').update(ui.heading('This Mac', 'warn' if self.errors else 'info', hint))
+        self.details()
+
+    def on_data_table_row_highlighted(self):
+        self.details()
+
+    def details(self):
+        index = self.query_one(DataTable).cursor_row
+        view = self.query_one('#details')
+        if index >= len(self.matches):
+            view.update('No matches. Try another name or version.')
+            return
+        item = self.matches[index]
+        detail = managed_inventory.detail(item, verbose=True)
+        action = 'mise run maintenance:check ' + item['slug'] if item.get('slug') else ''
+        view.update(ui.line((plain(item['name']), 'bold'), '  ', (detail, 'quiet'),
+                            ('\n' + action if action else '', 'info')))
 
 
 class Inspector(App):

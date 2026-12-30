@@ -31,7 +31,7 @@ if __package__:
     from .checked_http import urlopen
     from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
-    from . import cli_output, maintenance_health, report_history
+    from . import cli_output, maintenance_health, report_history, managed, managed_inventory
     from .maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from .report_formatting import format_change, label, outcome, plain, plural
     from .reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -41,7 +41,7 @@ else:
     from checked_http import urlopen
     import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
-    import cli_output, maintenance_health, report_history
+    import cli_output, maintenance_health, report_history, managed, managed_inventory
     from maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from report_formatting import format_change, label, outcome, plain, plural
     from reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -515,7 +515,7 @@ def release_version(value):
     return tuple(map(int, match.groups()))
 
 
-def marktext(check_only, log, console=None):
+def marktext(check_only, log, console=None, *, early=False):
     command = partial(run, console=console)
     key = 'macos-app:marktext'
     config = tomllib.loads(CONFIG.read_text())
@@ -527,7 +527,7 @@ def marktext(check_only, log, console=None):
     releases = json_url('https://api.github.com/repos/marktext/marktext/releases?per_page=30')
     candidates = []
     missing_artifacts = []
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=0 if early else 24)
     for release in releases:
         if release.get('draft') or release.get('prerelease'):
             continue
@@ -547,7 +547,7 @@ def marktext(check_only, log, console=None):
         if not found_asset:
             missing_artifacts.append((release_version(version), version))
     if not candidates:
-        raise RuntimeError('No stable Apple Silicon MarkText release older than 24h found')
+        raise RuntimeError('No eligible stable Apple Silicon MarkText release found')
     _, version, tag, asset = max(candidates, key=lambda item: item[0])
     if missing_artifacts and max(missing_artifacts)[0] > release_version(version):
         raise RuntimeError(f'Newer MarkText {max(missing_artifacts)[1]} has no expected Apple Silicon DMG; review its release assets')
@@ -594,7 +594,9 @@ def generated_macos_app(name, resolved):
     text = f'[bootstrap.packages."macos-app:{name}"]\n' + ''.join(
         f'{key} = {json.dumps(value)}\n' for key, value in resolved.items())
     tomllib.loads(text)
-    atomic_write(generated, text)
+    if generated.is_symlink() or not generated.is_file() or generated.read_text() != text:
+        atomic_write(generated, text)
+    maintenance_support.track_app(MISE, HOME, STATE, name)
     return dict(ENV, MISE_CONFIG_DIR=str(config_dir),
                 MISE_GLOBAL_CONFIG_FILE=str(generated),
                 MISE_SYSTEM_CONFIG_FILE=str(config_dir / 'absent-system.toml'),
@@ -602,7 +604,7 @@ def generated_macos_app(name, resolved):
                 MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES='__no_tool_versions__')
 
 
-def pymol(check, log, console=None):
+def pymol(check, log, console=None, *, early=False):
     if not tomllib.loads(CONFIG.read_text()).get('vars', {}).get('pymol_native'):
         return {'state': 'not-configured'}
     app = APPLICATIONS / pymol_release.BUNDLE
@@ -618,7 +620,7 @@ def pymol(check, log, console=None):
         return {'state': 'newer', 'vendor_check': dict(evidence, state='newer')}
     if comparison == 0 and native and owned == package_version:
         return {'state': 'current', 'vendor_check': dict(evidence, state='current')}
-    eligible = release['created'] + timedelta(hours=24)
+    eligible = release['created'] + timedelta(hours=0 if early else 24)
     if datetime.now(timezone.utc) < eligible:
         return {'state': 'held', 'vendor_check': dict(evidence, state='held'),
                 'notes': [f'PyMOL {version} becomes eligible {eligible.astimezone():%Y-%m-%d %H:%M %Z}.']}
@@ -2076,6 +2078,90 @@ def refresh_completions(command, log):
     return refresh()
 
 
+def list_managed(console, manifest, words, full, interactive):
+    values, errors = inventory()
+    try:
+        versions = json.loads(read_command([MISE, 'ls', '--json']))
+    except Exception as error:
+        errors['retention'] = str(error)
+        versions = {}
+    rows = managed_inventory.build(HOME, STATE, PREFIX, ENV, manifest, values, versions, errors, refresh=console.verbose)
+    if interactive and console.ui and sys.stdin.isatty() and sys.stderr.isatty():
+        try:
+            if __package__:
+                from .inspector import Inventory
+            else:
+                from inspector import Inventory
+            Inventory(rows, words, errors).run(inline=True)
+            return int(bool(errors))
+        except Exception as exc:
+            print('Search unavailable · ' + plain(exc), file=sys.stderr)
+    return managed_inventory.show(console, rows, words, full or console.verbose, errors)
+
+
+def targeted_steps(targets, args, command, log, console, step, manifest):
+    """Use the same guarded installers, never manager-wide apply or setup hooks."""
+    tools = [t.key for t in targets if t.group == 'Tools']
+    packages = [t.key for t in targets if t.key.startswith(('brew:', 'brew-cask:'))]
+    if packages:
+        effective = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
+        missing = [k for k in packages if k not in effective]
+        if missing:
+            raise ValueError('Skipped or unavailable packages · ' + ', '.join(missing))
+    age = ['--minimum-release-age', '0s'] if args.early else []
+    dry = ['--dry-run'] if args.check else []
+
+    def scoped(argv, *pos, **opts):
+        if args.early and argv[0] == MISE:
+            opts['env'] = dict(opts.get('env') or ENV, MISE_MINIMUM_RELEASE_AGE='0s')
+        return command(argv, *pos, **opts)
+
+    def upgrade_tools():
+        if args.check:
+            scoped([MISE, 'outdated', '--global', '--json', *tools], log)
+        return scoped([MISE, 'upgrade', '--global', *age, *tools, '-y', *dry], log)
+
+    if any(t.key == 'mise' for t in targets):
+        status = step('mise', lambda: scoped([MISE, 'version', '--json'] if args.check else
+                                            [MISE, 'self-update', '-y', '--no-plugins', *age], log, timeout=600))
+        if status in ('failed', 'interrupted'):
+            if tools:
+                step('tools', blocked_tools)
+            return
+    if tools:
+        step('tools', upgrade_tools)
+    if not args.check and ('codex' in tools or any(t.key == 'mise' for t in targets)):
+        step('shell-completions', lambda: refresh_completions(command, log))
+    native = [key for key in packages if key.startswith('brew:')]
+    if native:
+        def apply_native():
+            for action in ('apply', 'upgrade'):
+                scoped([MISE, 'bootstrap', 'packages', action, *native, '-y', *dry], log)
+        step('brew', apply_native)
+    for target in targets:
+        key = target.key
+        if key.startswith('brew-cask:'):
+            if key == 'brew-cask:zoom' and not (args.check or args.json_output) and console.terminal and sys.stdin.isatty() and sys.stderr.isatty():
+                step(key, lambda: zoom_update(False, log, scoped, interactive=True, console=console))
+            else:
+                def update_app(k=key):
+                    result = cask_update(k, args.check, log, scoped)
+                    if args.check and k in VENDOR_APPS and result.get('state') == 'update-available':
+                        if is_running(APPLICATIONS / VENDOR_APPS[k][0]):
+                            result['running'] = True
+                    return result
+                step(key, update_app)
+        elif key == 'marktext':
+            step(key, lambda: marktext(args.check, log, console, early=args.early))
+        elif key == 'pymol':
+            step(key, lambda: pymol(args.check, log, console, early=args.early))
+        elif key == 'backplane':
+            step(key, lambda: backplane_release.maintain(HOME, args.check, partial(command, log=log), early=args.early))
+        elif key == 'rustup':
+            step(key, lambda: command([HOME / '.cargo/bin/rustup', 'check'] if args.check else
+                                      [HOME / '.cargo/bin/rustup', 'self', 'update'], log, timeout=600))
+
+
 def main(argv=None):
     with maintenance_support.desktop_cache() as scratch:
         try:
@@ -2087,6 +2173,11 @@ def main(argv=None):
 
 def dispatch(argv, scratch):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--list', action='store_true')
+    parser.add_argument('--all', action='store_true')
+    parser.add_argument('--interactive', action='store_true')
+    parser.add_argument('--targets')
+    parser.add_argument('--early', action='store_true')
     parser.add_argument('--check', action='store_true', help='Preview updates without applying them')
     parser.add_argument('--status', action='store_true', help='Print the most recent scheduled/manual run')
     parser.add_argument('--inspect', action='store_true', help='Inspect saved reports without applying changes')
@@ -2114,6 +2205,27 @@ def dispatch(argv, scratch):
         focused.add_argument('--'+mode,action='store_true')
     parser.add_argument('--apply',action='store_true')
     args = parser.parse_args(argv)
+    targets = []
+    if args.all or args.interactive:
+        if not args.list:
+            parser.error('--all and --interactive require maintenance:list')
+    if args.list or args.targets is not None or args.early:
+        allowed = {'list','targets','early','check','all','interactive','json_output','verbose','limit'}
+        if any(v for k, v in vars(args).items() if k not in allowed) or (args.list and (args.early or args.check)):
+            parser.error('Use named targets with update, check or list only. Do not combine with other modes.')
+        try:
+            words = shlex.split(args.targets or '')
+            if (args.early or args.targets is not None) and not words:
+                raise ValueError('Name at least one target, e.g. mise run maintenance:check --early agy')
+            manifest = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))
+            if not args.list:
+                targets = managed.resolve(managed.catalog(manifest), words)
+        except ValueError as error:
+            if args.json_output:
+                print(json.dumps(dict(state='failed', error=str(error))))
+            else:
+                print('! ' + plain(error), file=sys.stderr)
+            return 2
     if (args.source or args.run) and not args.inspect:
         parser.error('--source and --run require --inspect')
     if args.inspect and any(getattr(args, key) for key in vars(args)
@@ -2137,6 +2249,8 @@ def dispatch(argv, scratch):
         parser.error('--tool requires the dependency report')
     console = Console(verbose=args.verbose, json_output=args.json_output, state_dir=STATE, scheduled=args.scheduled)
     scratch['console'] = console
+    if args.list:
+        return list_managed(console, manifest, words, args.all, args.interactive)
     if args.inspect:
         return inspect_report(console, args.source or 'latest', args.run)
     command = partial(run, console=console)
@@ -2174,6 +2288,17 @@ def dispatch(argv, scratch):
             console.summary(skip)
             return os.EX_TEMPFAIL
         LOG.parent.mkdir(parents=True, exist_ok=True)
+        updates_tools = (not any([args.check, args.cleanup, args.storage, args.pymol, args.backplane, args.zoom])
+                         and (not args.security or args.apply)
+                         and (not targets or any(t.group == 'Tools' for t in targets)))
+        if updates_tools:
+            try:
+                for name in ('marktext', 'pymol'):
+                    maintenance_support.track_app(MISE, HOME, STATE, name)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                message = f'Cannot verify tracking for {name} · {plain(error)}'
+                console.say(json.dumps(dict(state='failed', error=message)) if args.json_output else message, force=True)
+                return 1
         if args.fast or args.security:
             with LOG.open('a+', buffering=1) as log:
                 return focused_run(args,console,command,log)
@@ -2214,9 +2339,12 @@ def dispatch(argv, scratch):
         rotate_logs()
         started = time.monotonic()
         report = {'started_at': now(), 'check_only': args.check, 'results': {}, 'errors': [], 'log': str(LOG), 'schema_version': 5, 'origin': 'preview' if args.check else 'scheduled' if args.scheduled else 'manual'}
-        previous = load_report(STATE / 'last-run.json')
-        report['inventory_before'], report['inventory_errors_before'] = inventory()
-        report['since_previous_run'] = background_changes(previous, report['inventory_before'], report['inventory_errors_before'])
+        if targets:
+            report.update(origin='targeted', targets=[t.slug for t in targets], early=args.early)
+        else:
+            previous = load_report(STATE / 'last-run.json')
+            report['inventory_before'], report['inventory_errors_before'] = inventory()
+            report['since_previous_run'] = background_changes(previous, report['inventory_before'], report['inventory_errors_before'])
         if console.verbose:
             console.say('Previewing maintenance updates' if args.check else 'Running maintenance updates')
         with LOG.open('a+', buffering=1) as log:
@@ -2237,7 +2365,10 @@ def dispatch(argv, scratch):
                                 observation_errors.append(detail)
                                 log.write(f'[{now()}] {name} observation: {detail}\n')
                             return values
-                        return snapshot(name)
+                        observed = snapshot(name)
+                        if targets and name == 'tools':
+                            return {t.key: observed[t.key] for t in targets if t.group == 'Tools' and t.key in observed}
+                        return observed
                     except Exception as error:
                         detail = f'{when}: {error}'
                         observation_errors.append(detail)
@@ -2268,6 +2399,10 @@ def dispatch(argv, scratch):
                     log.seek(0, 2)
                     after = observe('after')
                     result['before'], result['after'] = before, after
+                    if name.startswith('brew-cask:') and after and len(after) == 1:
+                        installed = next(iter(after.values())).get('value')
+                        if installed:
+                            result['receipt'] = managed_inventory.receipt(PREFIX, name, installed)
                     result['changes'] = (compare(before, after, unverified_stages=unverified_stages)
                                          if before is not None and after is not None else [])
                     # A failed install can still have changed a subset of artifacts.
@@ -2302,13 +2437,24 @@ def dispatch(argv, scratch):
                     result['elapsed_seconds'] = round(time.monotonic() - stage_started, 3)
                     report['results'][name] = result
                     console.finished(name, result)
+                    return result['state']
                 finally:
                     if not console.ui or sys.exc_info()[0]:
                         console.stop_progress()
+            if targets:
+                try:
+                    targeted_steps(targets, args, command, log, console, step, manifest)
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    report['errors'].append('package-previews')
+                    report['results']['package-previews'] = dict(state='failed', error=str(exc))
+                finish_report(report, started)
+                atomic_write(STATE / 'last-targeted.json', json.dumps(report, indent=2) + '\n')
+                console.summary(report)
+                return 130 if report.get('interrupted') else int(bool(report['errors']))
             repo_args = ['status', '--json'] if args.check else ['update', '--skip-dirty', '-y']
             step('shell-repositories', lambda: command([MISE, 'bootstrap', 'repos', *repo_args], log, timeout=600))
-            managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
-            automatic = args.scheduled and managed
+            host_managed = tomllib.loads(CONFIG.read_text()).get('vars',{}).get('host_maintenance')
+            automatic = args.scheduled and host_managed
             if not args.check:
                 def update_mise():
                     if automatic:
@@ -2335,7 +2481,7 @@ def dispatch(argv, scratch):
                     def setup():
                         def apply():
                             command([MISE, 'bootstrap', '--skip', skip, '--skip-dirty', '-y'], log, env=setup_env)
-                        if managed:
+                        if host_managed:
                             repos = report['results']['shell-repositories'].get('after') or {}
                             return reconcile_setup(previous, repos, args.sync or args.scheduled or bool(report['errors']), apply)
                         return apply()
@@ -2366,7 +2512,7 @@ def dispatch(argv, scratch):
                 # Audits read the now-stable global tool store. All installers stay
                 # serialized on the main thread. Rustup waits for both readers.
                 nonlocal packages, pending
-                if managed and not report.get('interrupted'):
+                if host_managed and not report.get('interrupted'):
                     try:
                         packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
                     except Exception as error:
@@ -2375,7 +2521,7 @@ def dispatch(argv, scratch):
                         step('package-previews',failed_packages)
                         packages = getattr(error, 'confirmed', {})
                 pending = scratch['stack'].enter_context(maintenance_support.metadata(
-                    packages, VENDOR_APPS if managed and not report.get('interrupted') else {}, vendor_release))
+                    packages, VENDOR_APPS if host_managed and not report.get('interrupted') else {}, vendor_release))
                 if not args.check:
                     step('shell-completions', lambda: refresh_completions(command,log))
                 if args.check:
@@ -2405,7 +2551,7 @@ def dispatch(argv, scratch):
             if console.activity:
                 # The effective cask set is known only after the managed setup is reconciled.
                 casks = sum(k.startswith('brew-cask:') for k in packages)
-                extra = int(args.check) + int(args.check and managed and 'package-previews' not in report['results'])
+                extra = int(args.check) + int(args.check and host_managed and 'package-previews' not in report['results'])
                 console.activity.total = len(report['results']) + len(managers) + casks + extra + 2
             for manager in managers:
                 def native_update(m=manager):
@@ -2422,7 +2568,7 @@ def dispatch(argv, scratch):
                     step(key, lambda k=key: cask_update(k, args.check, log, command, pending.get(k)))
             if args.check:
                 step('bootstrap-drift', lambda: machine_checks.bootstrap(MISE, HOME, ENV))
-                if managed and 'package-previews' not in report['results']:
+                if host_managed and 'package-previews' not in report['results']:
                     step('package-previews',lambda:host_cleanup.package_check(MISE, HOME, STATE, ENV))
             if scratch['root']:
                 try:
@@ -2447,11 +2593,7 @@ def dispatch(argv, scratch):
             # Exercise the installed shell after repository, tool and app changes.
             step('shell-doctor', lambda: command(
                 [sys.executable, CONFIG.parent / 'scripts/shell_doctor.py', '--quick'], log, timeout=50))
-            report['finished_at'] = now()
-            report['elapsed_seconds'] = round(time.monotonic() - started, 3)
-            report['state'] = 'interrupted' if report.get('interrupted') else 'failed' if report['errors'] else 'success'
-            report['changes'] = [dict(change, stage=name) for name, result in report['results'].items() for change in result.get('changes', [])]
-            report['planned_changes'] = [dict(plan, stage=name) for name, result in report['results'].items() for plan in result.get('plans', [])]
+            finish_report(report, started)
             report['inventory_after'], report['inventory_errors_after'] = inventory()
             previous_results = (previous or {}).get('results', {})
             for name, result in report['results'].items():
@@ -2467,6 +2609,14 @@ def dispatch(argv, scratch):
                 atomic_write(STATE / 'last-completed-security.json', json.dumps(report, indent=2) + '\n')
             console.summary(report)
             return 130 if report.get('interrupted') else 1 if report['errors'] else 0
+
+
+def finish_report(report, started):
+    report['finished_at'] = now()
+    report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+    report['state'] = 'interrupted' if report.get('interrupted') else 'failed' if report['errors'] else 'success'
+    report['changes'] = [dict(change, stage=name) for name, result in report['results'].items() for change in result.get('changes', [])]
+    report['planned_changes'] = [dict(plan, stage=name) for name, result in report['results'].items() for plan in result.get('plans', [])]
 
 
 if __name__ == '__main__':

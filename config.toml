@@ -112,12 +112,30 @@ nice = 10
 stdout_path = "~/Library/Logs/mise-maintenance-agent.log"
 stderr_path = "~/Library/Logs/mise-maintenance-agent.err.log"
 
+[tasks."maintenance:list"]
+raw = true
+quiet = true
+description = "Search installed apps, tools, packages and retained versions"
+dir = "~"
+usage = '''
+arg "[targets]..." help="Filter by name, version, ID or group"
+complete "targets" run="sh \"$HOME/.config/mise/scripts/run-maintenance.sh\" --names"
+flag "--all" help="Include libraries, font files, setup and automation"
+flag "--interactive" help="Browse and filter the live inventory using the keyboard"
+flag "--verbose" help="Show IDs, package receipts and freshly measured retained versions"
+flag "--json" help="Print machine-readable inventory"
+'''
+run = 'sh "$HOME/.config/mise/scripts/run-maintenance.sh" --list'
+
 [tasks."maintenance:update"]
 raw = true
 quiet = true
-description = "Update global tools, host packages, idle apps, shell repositories, and mise"
+description = "Update this Mac or selected names from maintenance:list"
 dir = "~"
 usage = '''
+arg "[targets]..." help="Only update these tools or apps, e.g. agy grok-build"
+complete "targets" run="sh \"$HOME/.config/mise/scripts/run-maintenance.sh\" --names"
+flag "--early" help="Ignore release age for the named targets on this run only"
 flag "--fast" help="Only update Mise and global tools, preserving the last full report"
 flag "--verbose" help="Show each stage and stream command output"
 flag "--json" help="Print the structured report on stdout"
@@ -137,6 +155,9 @@ quiet = true
 description = "Preview updates, configuration drift and cache cleanup"
 dir = "~"
 usage = '''
+arg "[targets]..." help="Only preview these tools or apps"
+complete "targets" run="sh \"$HOME/.config/mise/scripts/run-maintenance.sh\" --names"
+flag "--early" help="Preview the named targets without release-age holds"
 flag "--verbose" help="Show each stage and stream command output"
 flag "--json" help="Print the structured report on stdout"
 '''
@@ -174,7 +195,7 @@ quiet = true
 description = "Explore saved changes, audits and timings without running maintenance"
 dir = "~"
 usage = '''
-flag "--source <source>" help="latest, update, preview, security, fast, verify or health"
+flag "--source <source>" help="latest, update, targeted, preview, security, fast, verify or health"
 flag "--run <number>" help="History position, newest first, from 1 to 60"
 flag "--json" help="Print the selected saved report"
 '''
