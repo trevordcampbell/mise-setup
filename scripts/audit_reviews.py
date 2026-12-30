@@ -114,8 +114,11 @@ def recover_evidence(entries, directory):
 
 def apply(report, entries):
     previous = {}
+    by_version = {}
     for entry in sorted(entries.values(), key=lambda r: r['reviewed_at']):
         previous[entry['key']] = entry
+        if evidence := entry.get('evidence'):
+            by_version[entry['key'], evidence['tool_version'], evidence['build'], evidence['dependency_version']] = entry
     counts = Counter()
     for owner in report['owners'].values():
         for f in owner['findings']:
@@ -124,6 +127,12 @@ def apply(report, entries):
             if entry and entry['key'] == f['review_key'] and entry['assessment'] in ASSESSMENTS:
                 f['review'] = {k: entry[k] for k in ('assessment', 'reason', 'reviewed_at')}
             elif prior := previous.get(f.get('review_key')):
+                # One release can ship parallel versions of the same package.
+                # Compare within the last reviewed build, without carrying over a
+                # decision. Only an exact token above can do that.
+                if evidence := prior.get('evidence'):
+                    key = (f['review_key'], evidence['tool_version'], evidence['build'], f['version'])
+                    prior = by_version.get(key, prior)
                 review = f['review'] = {'assessment': 'changed', 'previous': {
                     k: prior[k] for k in ('assessment', 'reason', 'reviewed_at')}}
                 if 'evidence' in prior:

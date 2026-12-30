@@ -83,6 +83,46 @@ class ReviewTests(unittest.TestCase):
             binary.write_bytes(b'another build')
             self.assertEqual(status(copy.deepcopy(o)),'changed')
 
+    def test_reopened_parallel_versions_compare_each_copy_with_its_own_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = owner()
+            old['findings'].append(dict(finding(), version='8.0.0'))
+            audit_reviews.sign_findings(old, root)
+            entries = {f['review_token']: audit_reviews.entry(f, assessment, f['version'], date, owner=old)
+                       for f, assessment, date in zip(old['findings'], ('outside', 'relevant'), ('01', '02'))}
+            current = copy.deepcopy(old)
+            current['findings'][1]['record_hashes'] = ['updated']
+            with patch.object(platform, 'machine', return_value='other-arch'):
+                audit_reviews.sign_findings(current, root)
+            report = {'owners': {'demo': current}}
+            audit_reviews.apply(report, entries)
+            first, second = current['findings']
+            self.assertEqual(report['review_counts'], {'changed': 2})
+            self.assertEqual(first['review']['changed_inputs'], ['platform'])
+            self.assertEqual(first['review']['previous']['assessment'], 'outside')
+            self.assertEqual(second['review']['changed_inputs'], ['advisory', 'platform'])
+            self.assertEqual(second['review']['previous']['assessment'], 'relevant')
+            # Reviewing one copy must not change the basis of the other.
+            entries[first['review_token']] = audit_reviews.entry(first, 'notice', 'Rechecked', '03', owner=current)
+            audit_reviews.apply(report, entries)
+            self.assertEqual(first['review']['assessment'], 'notice')
+            self.assertEqual(second['review']['changed_inputs'], ['advisory', 'platform'])
+
+    def test_real_version_change_compares_to_last_build_even_if_older_build_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entries = {}
+            for release, version in [('1', '7.2.4'), ('2', '8.0.0'), ('3', '7.2.4')]:
+                current = dict(owner(), version=release, findings=[dict(finding(), version=version)])
+                audit_reviews.sign_findings(current, root)
+                f = current['findings'][0]
+                if release != '3':
+                    entries[f['review_token']] = audit_reviews.entry(f, 'outside', release, release, owner=current)
+            audit_reviews.apply({'owners': {'demo': current}}, entries)
+            self.assertEqual(f['review']['previous']['tool_version'], '2')
+            self.assertEqual(f['review']['changed_inputs'], ['tool_version', 'dependency_version'])
+
     def test_record_is_atomic_local_and_stale_tokens_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(maintenance,'STATE',Path(tmp)):
             root=Path(tmp); o=owner(); build=root/'tool'; build.mkdir()

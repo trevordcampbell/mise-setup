@@ -301,6 +301,8 @@ Run `mise run maintenance:dependencies` to read the most recent completed depend
 
 Each finding shows any published fix in the OSV interval and release line containing the installed version. For 0.x packages, the minor line is used. The full upstream fix list is preserved in JSON. Unsupported or ambiguous version schemes stay unverified. Mise checks the owning tool’s eligible release under the global update policy. When a candidate is already installed locally, its package inventories can be compared directly. For stock Aqua tools, maintenance can also stage an eligible binary in a disposable home with `mise install-into`. A verified fix requires a newer patched dependency in every corresponding source, plus a candidate scan clear of the advisory and its aliases for that package. Missing evidence, a lockfile alone, and download failures leave the fix unverified. No candidate becomes active during preview.
 
+When a tool bundles multiple versions of one dependency, reopened findings compare each version with its own review from the last reviewed build when available. Only an exact match on all review inputs keeps a decision active.
+
 To record a decision, get the review ID from `--tool NAME --verbose`, then supply an assessment and the evidence behind it. The four assessments are `relevant`, `outside`, `unconfirmed`, and `notice`.
 
 ```sh
