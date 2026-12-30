@@ -28,6 +28,8 @@ def label(name):
 
 def format_change(change, *, planned=False):
     name, kind = change['name'], change['kind']
+    if kind == 'launcher':
+        return f'{name}: restored launcher'
     if name == '.oh-my-zsh':
         name = 'Oh My Zsh'
     old, new = change.get('before'), change.get('after')

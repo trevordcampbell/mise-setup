@@ -31,7 +31,7 @@ if __package__:
     from .checked_http import urlopen
     from . import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from .github_public import github_json
-    from . import cli_output, maintenance_health, report_history, managed, managed_inventory
+    from . import cli_output, maintenance_health, report_history, managed, managed_inventory, app_ownership, app_versions
     from .maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from .report_formatting import format_change, label, outcome, plain, plural
     from .reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -41,7 +41,7 @@ else:
     from checked_http import urlopen
     import host_cleanup, maintenance_support, app_download, backplane_release, dependency_audit, audit_reviews, desktop_releases, vendor_install, pymol_release, machine_checks
     from github_public import github_json
-    import cli_output, maintenance_health, report_history, managed, managed_inventory
+    import cli_output, maintenance_health, report_history, managed, managed_inventory, app_ownership, app_versions
     from maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from report_formatting import format_change, label, outcome, plain, plural
     from reporting import (Console, advisory_score, affected_tools, compare_dependency_matches,
@@ -1028,14 +1028,7 @@ def cask_result(text, running, *, applied_cask=None):
     return {'state': 'success'}
 
 
-VENDOR_APPS = {
-    'brew-cask:steipete/tap/codexbar': desktop_releases.APPS['codexbar'],
-    **{'brew-cask:' + name: app for name, app in desktop_releases.APPS.items()},
-    'brew-cask:antigravity': ('Antigravity.app', 'com.google.antigravity'),
-    'brew-cask:grok-build-app': ('Grok Build.app', 'com.todesktop.230313mzl4w4u92'),
-    'brew-cask:google-chrome': ('Google Chrome.app', 'com.google.Chrome'),
-    'brew-cask:chatgpt': ('ChatGPT.app', 'com.openai.codex'),
-}
+VENDOR_APPS = app_ownership.VENDORS
 SPARKLE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
 
 
@@ -1649,6 +1642,9 @@ def health():
             check('bootstrap-ci', lambda: maintenance_health.verification(release))
         check('package-previews', lambda: host_cleanup.health_preview(
             MISE, HOME, STATE, ENV, tomllib.loads(CONFIG.read_text())))
+        packages = maintenance_support.selected_manifest(HOME, tomllib.loads(CONFIG.read_text()))['bootstrap']['packages']
+        if any(key in app_ownership.APPS for key in packages):
+            check('app-ownership', lambda: app_ownership.health(PREFIX, APPLICATIONS, packages))
     return {'state': 'healthy' if all(c['state'] == 'healthy' for c in checks.values()) else 'attention-needed', 'checked_at': now(), 'checks': checks}
 
 
@@ -2085,7 +2081,8 @@ def list_managed(console, manifest, words, full, interactive):
     except Exception as error:
         errors['retention'] = str(error)
         versions = {}
-    rows = managed_inventory.build(HOME, STATE, PREFIX, ENV, manifest, values, versions, errors, refresh=console.verbose)
+    rows = managed_inventory.build(HOME, STATE, PREFIX, ENV, manifest, values, versions, errors,
+                                   refresh=console.verbose, applications=APPLICATIONS)
     if interactive and console.ui and sys.stdin.isatty() and sys.stderr.isatty():
         try:
             if __package__:
@@ -2099,12 +2096,36 @@ def list_managed(console, manifest, words, full, interactive):
     return managed_inventory.show(console, rows, words, full or console.verbose, errors)
 
 
-def targeted_steps(targets, args, command, log, console, step, manifest):
+def prepare_app(key, native, before, preview, declaration=None):
+    """Run before any installer, including vendor fallback. Never replace a conflicting link."""
+    app = APPLICATIONS / app_ownership.APPS[key][0]
+    room = PREFIX / 'Caskroom' / cask_token(key)
+    if (native.get('state') == 'missing' and not native.get('managed_by')
+            and room.resolve() == room and not os.path.lexists(room)):
+        # Preserve first installs and explicitly opted-in native adoption on a
+        # restored Mac. A partial Caskroom record is never a first install.
+        if not os.path.lexists(app):
+            return {}
+        if key in VENDOR_APPS and isinstance(declaration, dict) and declaration.get('adopt') is True:
+            app_ownership.validate_bundle(app, VENDOR_APPS[key][1])
+            return dict(state='adoptable')
+    owner = app_ownership.check(PREFIX, APPLICATIONS, key, native=native)
+    installed = next(iter(before.values())).get('value') if before and len(before) == 1 else None
+    receipt = managed_inventory.receipt(PREFIX, key, installed)
+    if receipt['status'] == 'receipt ahead':
+        return dict(state='review', detail='Receipt newer than installed app')
+    if (not preview and owner.get('detail', '').startswith('Missing launcher · ')
+            and (receipt['status'] == 'match' or (receipt['status'] == 'app ahead' and owner.get('self_updating')))):
+        return app_ownership.check(PREFIX, APPLICATIONS, key, native=native, repair=True)
+    return owner
+
+
+def targeted_steps(targets, args, command, log, console, step, manifest, records):
     """Use the same guarded installers, never manager-wide apply or setup hooks."""
     tools = [t.key for t in targets if t.group == 'Tools']
     packages = [t.key for t in targets if t.key.startswith(('brew:', 'brew-cask:'))]
     if packages:
-        effective = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
+        effective = maintenance_support.live_packages(MISE, HOME, ENV, manifest, records=records)
         missing = [k for k in packages if k not in effective]
         if missing:
             raise ValueError('Skipped or unavailable packages · ' + ', '.join(missing))
@@ -2144,13 +2165,7 @@ def targeted_steps(targets, args, command, log, console, step, manifest):
             if key == 'brew-cask:zoom' and not (args.check or args.json_output) and console.terminal and sys.stdin.isatty() and sys.stderr.isatty():
                 step(key, lambda: zoom_update(False, log, scoped, interactive=True, console=console))
             else:
-                def update_app(k=key):
-                    result = cask_update(k, args.check, log, scoped)
-                    if args.check and k in VENDOR_APPS and result.get('state') == 'update-available':
-                        if is_running(APPLICATIONS / VENDOR_APPS[k][0]):
-                            result['running'] = True
-                    return result
-                step(key, update_app)
+                step(key, lambda k=key: cask_update(k, args.check, log, scoped))
         elif key == 'marktext':
             step(key, lambda: marktext(args.check, log, console, early=args.early))
         elif key == 'pymol':
@@ -2347,8 +2362,12 @@ def dispatch(argv, scratch):
             report['since_previous_run'] = background_changes(previous, report['inventory_before'], report['inventory_errors_before'])
         if console.verbose:
             console.say('Previewing maintenance updates' if args.check else 'Running maintenance updates')
+        records = {}
+        catalogue = None
+        tap_future = None
         with LOG.open('a+', buffering=1) as log:
             def step(name, action):
+                nonlocal catalogue
                 if report.get('interrupted'):
                     return
                 console.starting(name, args.check)
@@ -2376,10 +2395,30 @@ def dispatch(argv, scratch):
                         return None
                 try:
                     before = observe('before')
+                    app_stage = name in app_ownership.APPS and name in records
+                    repaired = []
                     log.flush()
                     output_start = log.tell()
                     try:
-                        result = action() or {'state': 'checked' if args.check else 'success'}
+                        if app_stage:
+                            if catalogue is None:
+                                catalogue = app_versions.catalogue(HOME)
+                            if name == app_versions.TAP:
+                                catalogue[name] = tap_future.result() if tap_future else app_versions.tap_version()
+                            preflight = prepare_app(name, records[name], before, args.check,
+                                                    manifest['bootstrap']['packages'].get(name))
+                            repaired = preflight.get('repaired', [])
+                        else:
+                            preflight = {}
+                        if preflight.get('state') == 'repair-required':
+                            result = dict(state='failed', error=preflight['detail'])
+                        elif preflight.get('state') == 'review':
+                            result = dict(state='warning', detail=preflight['detail'])
+                        else:
+                            result = action() or {'state': 'checked' if args.check else 'success'}
+                        if args.check and name in app_ownership.APPS and result.get('state') == 'update-available':
+                            if is_running(APPLICATIONS / app_ownership.APPS[name][0]):
+                                result['running'] = True
                         if name == 'dependency-audit' and result['state'] in ('advisories', 'clear', 'limited'):
                             result['checked_at'] = now()
                         if result['state'] == 'failed':
@@ -2399,12 +2438,25 @@ def dispatch(argv, scratch):
                     log.seek(0, 2)
                     after = observe('after')
                     result['before'], result['after'] = before, after
-                    if name.startswith('brew-cask:') and after and len(after) == 1:
-                        installed = next(iter(after.values())).get('value')
-                        if installed:
-                            result['receipt'] = managed_inventory.receipt(PREFIX, name, installed)
+                    if app_stage:
+                        installed = next(iter(after.values())).get('value') if after and len(after) == 1 else None
+                        owner = app_ownership.check(PREFIX, APPLICATIONS, name, native=records[name])
+                        if repaired:
+                            owner['repaired'] = repaired
+                            log.write(f'[{now()}] {name} restored launchers: {repaired}\n')
+                        result['receipt'] = managed_inventory.receipt(PREFIX, name, installed)
+                        result['app_status'] = app_versions.reconcile(
+                            name, installed, result['receipt'], owner, (catalogue or {}).get(name, {}), result, now())
+                        if (owner['state'] != 'verified' and name not in report['errors']
+                                and result['state'] not in ('deferred-authorization', 'deferred-running-app')
+                                and (not args.check or installed and preflight.get('state') != 'adoptable')):
+                            result.update(state='failed', error=owner['detail'])
+                            report['errors'].append(name)
                     result['changes'] = (compare(before, after, unverified_stages=unverified_stages)
                                          if before is not None and after is not None else [])
+                    for binary in repaired:
+                        result['changes'].append(dict(id=f'{name}/bin/{binary}', name=binary,
+                                                      kind='launcher', before=None, after='restored', action='restored'))
                     # A failed install can still have changed a subset of artifacts.
                     if name.startswith('brew-cask:') and result['state'] == 'deferred-running-app' and not result.get('plans'):
                         log.seek(output_start)
@@ -2443,7 +2495,7 @@ def dispatch(argv, scratch):
                         console.stop_progress()
             if targets:
                 try:
-                    targeted_steps(targets, args, command, log, console, step, manifest)
+                    targeted_steps(targets, args, command, log, console, step, manifest, records)
                 except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                     report['errors'].append('package-previews')
                     report['results']['package-previews'] = dict(state='failed', error=str(exc))
@@ -2511,15 +2563,18 @@ def dispatch(argv, scratch):
             def independent_work():
                 # Audits read the now-stable global tool store. All installers stay
                 # serialized on the main thread. Rustup waits for both readers.
-                nonlocal packages, pending
+                nonlocal packages, pending, tap_future
                 if host_managed and not report.get('interrupted'):
                     try:
-                        packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest)
+                        packages = maintenance_support.live_packages(MISE, HOME, ENV, manifest, records=records)
                     except Exception as error:
                         def failed_packages(message=str(error)):
                             raise RuntimeError(f'Cannot resolve effective packages: {message}')
                         step('package-previews',failed_packages)
                         packages = getattr(error, 'confirmed', {})
+                if app_versions.TAP in records and not report.get('interrupted'):
+                    pool = scratch['stack'].enter_context(ThreadPoolExecutor(max_workers=1))
+                    tap_future = pool.submit(app_versions.tap_version)
                 pending = scratch['stack'].enter_context(maintenance_support.metadata(
                     packages, VENDOR_APPS if host_managed and not report.get('interrupted') else {}, vendor_release))
                 if not args.check:

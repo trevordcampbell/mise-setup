@@ -12,11 +12,11 @@ import time
 from typing import NamedTuple
 
 if __package__:
-    from . import audit_reviews, dependency_audit, host_cleanup, terminal_runtime
+    from . import app_versions, audit_reviews, dependency_audit, host_cleanup, terminal_runtime
     from .maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from .report_formatting import changed_rows, failure_detail, format_change, label, outcome, plain, plural
 else:
-    import audit_reviews, dependency_audit, host_cleanup, terminal_runtime
+    import app_versions, audit_reviews, dependency_audit, host_cleanup, terminal_runtime
     from maintenance_support import NATIVE_AVAILABILITY_NOTE, replacement_app, retry_notice
     from report_formatting import changed_rows, failure_detail, format_change, label, outcome, plain, plural
 
@@ -290,10 +290,18 @@ def collect(report, verbose=False):
         stage_plans = [p for p in plans if p.get('stage') == name] or result.get('plans', [])
         messages = [msg.strip() for msg in result.get('notes', [])]
         receipt = result.get('receipt', {})
-        if receipt.get('status') in ('app ahead','receipt ahead','different') and (verbose or report.get('targets')):
-            notes.append(f"{title} · {receipt['status']} · receipt {receipt['display']}")
-        elif receipt.get('status') in ('unreadable', 'multiple'):
-            limits.append(f"{title}: cannot reconcile ownership ({receipt['status']} receipts).")
+        app = result.get('app_status', {})
+        if verbose and receipt:
+            notes.append(f"{title} · receipt {receipt.get('version', receipt['status'])} · {receipt['status']}")
+            if app:
+                notes.append(f"{title} · {app_versions.detail(app)}")
+        if state not in ('failed', 'interrupted'):
+            if app.get('state') in ('repair-required', 'review'):
+                limits.append(f"{title} · {app['detail']}")
+            elif app.get('state') == 'unverified' and vendor.get('state') not in ('unverified', None):
+                limits.append(f"{title} · {app['detail']}")
+            elif not app and receipt.get('status') in ('unreadable','multiple','missing','receipt ahead','different'):
+                limits.append(f"{title} · check receipt · {receipt['status']}")
         # Older reports counted a running self-updater as a confirmed deferral.
         self_updating = state == 'self-updating' or (state in ('checked', 'deferred-running-app') and not stage_plans
                         and not vendor and 'installed app is running and updates itself' in messages)

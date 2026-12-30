@@ -95,7 +95,7 @@ def track_app(mise, home, state, name):
         call('install')
 
 
-def live_packages(mise, home, env, manifest):
+def live_packages(mise, home, env, manifest, *, records=None):
     """Use the effective bootstrap declarations, including higher-precedence skips."""
     packages = manifest.get('bootstrap', {}).get('packages', {})
     if not manifest.get('vars', {}).get('host_maintenance'):
@@ -141,6 +141,8 @@ def live_packages(mise, home, env, manifest):
                 continue
             if desired == 'present' and key in packages and key not in skipped:
                 wanted.add(key)
+                if records is not None:
+                    records[key] = row
     issues.extend(f'{k} (no status)' for k in sorted(set(packages) - skipped - seen))
     verified = {k: v for k, v in packages.items() if k in wanted}
     if issues:

@@ -436,7 +436,7 @@ def health_lines(report, *, detailed=False):
         if name == 'bootstrap-ci' and result.get('lines'):
             continue
         ok = result['state'] == 'healthy'
-        if detailed or not ok or result.get('pending_update') or name in ('bootstrap-release', 'package-previews'):
+        if detailed or not ok or result.get('pending_update') or name in ('bootstrap-release', 'package-previews', 'app-ownership'):
             yield row('✓' if ok else '!', label(name) + ' · ' + result['detail'], 'ok' if ok else 'warn')
     if ci.get('lines'):
         current = ci['current']
@@ -513,7 +513,9 @@ def inventory(console, items, counts, errors, filtered):
     console.print(heading('This Mac', 'info', summary, f'{len(items)} shown' if filtered else ''))
     if not items:
         console.print(notice('No matches. Try a shorter name or a category such as apps.', 'quiet'))
-    differences = 0
+    signals = {'deferred': ('↷', 'warn'), 'update-available': ('↑', 'info'),
+               'repair-required': ('!', 'bad'), 'review': ('!', 'warn'),
+               'authorization': ('↷', 'warn'), 'unverified': ('?', 'quiet')}
     for group in data.GROUPS:
         records = [r for r in items if r['group'] == group]
         if not records:
@@ -534,13 +536,12 @@ def inventory(console, items, counts, errors, filtered):
         if has_targets:
             grid.add_column(width=19 if wide else min(17, console.width // 3), justify='right')
         for r in records:
-            status = r.get('receipt', {}).get('status')
-            different = bool(status and status != 'match')
-            differences += int(different)
-            name = line(('◇ ' if different else '  ', 'hint'), (plain(r['name']), 'bold'))
+            status = r.get('app_status', {})
+            symbol, shade = signals.get(status.get('state'), (' ', 'quiet'))
+            name = line((symbol + ' ', shade), (plain(r['name']), 'bold'))
             version = line((plain(r['value']), 'warn' if r['value'] in ('missing','unverified') else 'ok'))
-            if different and (filtered or len(records) < 3):
-                version.append('  ' + data.detail(r), 'quiet')
+            if status.get('detail') and status['state'] != 'repair-required':
+                version.append('  ' + plain(status['detail']), shade)
             if r.get('reason'):
                 version.append('  ' + data.detail(r), 'quiet')
             cells = [name, version] if wide else [line(name, '  ', version)]
@@ -548,8 +549,6 @@ def inventory(console, items, counts, errors, filtered):
                 cells.append(Text(plain(r.get('slug', '')), 'info'))
             grid.add_row(*cells)
         console.print(grid)
-    if differences:
-        console.print(row('◇', 'Installed version shown · package receipt differs or is unavailable', 'hint'))
     for key, problem in errors.items():
         console.print(notice(f'{key} · {problem}', 'bad'))
     if items:

@@ -34,18 +34,28 @@ async def smoke():
         assert inspector.section == 0
         assert inspector.query_one('#content', Static).size.width <= 32
         await pilot.press('escape')
-    items = [dict(group='Apps', name='Grok Build', key='brew-cask:grok-build-app', slug='grok-build', value='3.0'),
+    items = [dict(group='Apps', name='Grok Build', key='brew-cask:grok-build-app', slug='grok-build', value='3.0',
+                  receipt=dict(status='app ahead', display='2.9', version='2.9'),
+                  app_status=dict(state='deferred', detail='Deferred while open · 3.1',
+                                  ownership=dict(state='verified'), cask=dict(display='3.0'),
+                                  vendor=dict(state='update-available', available='3.1'))),
              dict(group='Tools', name='Rust', key='rust', slug='rust', value='1.100')]
     ui.inventory(display, items, {'Apps':1,'Tools':1}, {}, False)
-    assert 'Grok Build' in stream.getvalue()
+    assert 'Grok Build' in stream.getvalue() and 'Deferred' in stream.getvalue()
+    assert 'receipt' not in stream.getvalue()
     browser = Inventory(items, [], {})
     async with browser.run_test(size=(78, 24)) as pilot:
         await pilot.press('g','r','o','k')
         assert browser.query_one(DataTable).row_count == 1
         await pilot.press('enter')
         assert browser.query_one(DataTable).has_focus
+        details = str(browser.query_one('#details', Static).content)
+        assert all(part in details for part in ('receipt 2.9', 'cask 3.0', 'vendor 3.1', 'ownership verified')), details
         await pilot.press('ctrl+f')
         assert browser.query_one(Input).has_focus
+        browser.query_one(Input).value = 'deferred'
+        await pilot.pause()
+        assert browser.query_one(DataTable).row_count == 1
         browser.query_one(Input).value = 'no-match'
         await pilot.pause()
         assert browser.query_one(DataTable).row_count == 0

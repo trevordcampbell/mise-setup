@@ -59,8 +59,13 @@ class Inventory(App):
         self.matches = managed_inventory.select(self.items, [query] if query else [], full=True)
         table.clear()
         for item in self.matches:
-            table.add_row(*(Text(plain(value)) for value in
-                            (item['name'], item['value'], item['group'], item.get('slug', '—'))))
+            state = item.get('app_status', {}).get('state', '')
+            value = Text(plain(item['value']))
+            if state and state != 'current':
+                tone = 'bad' if state == 'repair-required' else 'info' if state == 'update-available' else 'warn'
+                value.append('  ' + state.replace('-', ' '), tone)
+            table.add_row(Text(plain(item['name'])), value, Text(plain(item['group'])),
+                          Text(plain(item.get('slug', '—'))))
         table.move_cursor(row=0, column=0)
         hint = f'{len(self.matches)} of {len(self.items)}   ·   Enter browse   Ctrl+F filter   Esc close'
         if self.errors:

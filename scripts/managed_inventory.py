@@ -8,13 +8,11 @@ import subprocess
 import tomllib
 
 if __package__:
-    from . import host_cleanup, managed
+    from . import host_cleanup, managed, app_ownership, app_versions
     from .report_formatting import plain
-    from .version_comparison import compare_numeric_versions
 else:
-    import host_cleanup, managed
+    import host_cleanup, managed, app_ownership, app_versions
     from report_formatting import plain
-    from version_comparison import compare_numeric_versions
 
 
 def receipt(prefix, key, installed):
@@ -24,23 +22,7 @@ def receipt(prefix, key, installed):
         return dict(status='multiple' if paths else 'missing')
     try:
         raw = tomllib.loads(paths[0].read_text()).get('version')
-        if not isinstance(raw, str) or not raw:
-            return dict(status='unknown')
-        value = raw.split(',')[0]
-        if token == 'github':
-            value = re.sub(r'-[0-9a-f]{7,40}$', '', value)
-        live = installed.partition(' (build ')[0]
-        if token == 'opera' and ' (build ' in installed:
-            live = installed.partition(' (build ')[2].rstrip(')')
-        if value == live:
-            status = 'match'
-        else:
-            try:
-                diff = compare_numeric_versions(live, value)
-                status = 'app ahead' if diff > 0 else 'receipt ahead' if diff < 0 else 'match'
-            except ValueError:
-                status = 'different'
-        return dict(version=raw, display=value, status=status)
+        return app_versions.compare(token, installed, raw)
     except (OSError, ValueError):
         return dict(status='unreadable')
 
@@ -117,8 +99,11 @@ def retained(home, state, env, config, versions, *, refresh=False):
     return rows
 
 
-def build(home, state, prefix, env, manifest, observations, versions, errors, *, refresh=False):
+def build(home, state, prefix, env, manifest, observations, versions, errors, *, refresh=False,
+          applications=Path('/Applications')):
     items = []
+    recent = app_versions.saved_results(state)
+    catalogue = app_versions.catalogue(home)
     targets = managed.catalog(manifest)
     direct = {t.key for t in targets}
     groups = {}
@@ -141,6 +126,13 @@ def build(home, state, prefix, env, manifest, observations, versions, errors, *,
             row['value'] = ', '.join(r['value'] for r in valid) or 'unverified'
         if t.group == 'Apps' and t.key.startswith('brew-cask:'):
             row['receipt'] = receipt(prefix, t.key, row['value'])
+            if t.key in app_ownership.APPS:
+                owner = app_ownership.check(prefix, applications, t.key)
+                stamp, last = recent.get(t.key, (None, {}))
+                row['app_status'] = app_versions.reconcile(
+                    t.key, row['value'], row['receipt'], owner, catalogue.get(t.key, {}), last, stamp)
+                if owner['state'] != 'verified':
+                    errors[t.key] = owner['detail']
         items.append(row)
     for key, r in groups.get('tools', {}).items():
         if key not in direct:
@@ -189,6 +181,7 @@ def select(items, words, full=False):
     def matches(row):
         values = [row['key'], row['name'], row['slug'] if 'slug' in row else '',
                   row['value'], row['group'], *row.get('aliases', []), *row.get('projects', [])]
+        values.append(row.get('app_status', {}).get('state', ''))
         return any(managed.normalized(term) in managed.normalized(v) for term in words for v in values)
     return [r for r in items if matches(r)]
 
@@ -204,8 +197,13 @@ def detail(row, verbose=False):
             parts.append(('≈' if row.get('cached_size') else '') + host_cleanup.human(row['bytes']))
     if row.get('receipt'):
         rec = row['receipt']
-        if verbose or rec['status'] != 'match':
+        status = row.get('app_status')
+        if status and status.get('detail'):
+            parts.append(status['detail'])
+        if verbose or (not status and rec['status'] != 'match'):
             parts.append('receipt ' + (rec.get('version' if verbose else 'display', '') + ' · ' if rec.get('display') else '') + rec['status'])
+        if verbose and status:
+            parts.append(app_versions.detail(status))
     if verbose and row['key'] != row.get('slug', row['name']):
         parts.append(row['key'])
     return plain(' · '.join(parts))
